@@ -253,6 +253,12 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             val activePath = _uiState.value.activePreset.cubeFilePath
             lutRepository.preloadRemainingLuts(excludePath = activePath)
         }
+        // Pre-warm persistent Offscreen EGL14 + GLSL shader on captureExportDispatcher so
+        // even the very first shutter tap has zero GPU compilation lag!
+        viewModelScope.launch(captureExportDispatcher) {
+            delay(400L)
+            OffscreenFilmProcessor.warmUp()
+        }
     }
 
     private fun observeSettingsAndTelemetry() {
@@ -503,7 +509,9 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             stopVideoRecording()
         }
         deviceTelemetry.performTickHaptic()
-        cameraController.setVideoCapturePriority(type == MediaCaptureType.VIDEO)
+        val isVideo = type == MediaCaptureType.VIDEO
+        cameraController.setVideoCapturePriority(isVideo)
+        glEngine.setMildVideoStabilizationEnabled(isVideo)
         _uiState.update { it.copy(mediaCaptureType = type) }
     }
 
@@ -1485,9 +1493,9 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         }
 
         if (state.telemetry.isLiveCamera) {
-            cameraController.captureFullResBitmap(
-                onCaptured = { rawBitmap, rotation ->
-                    enqueueBackgroundProcessAndSave(rawBitmap, rotation, config, effectiveQuality, savedBanner)
+            cameraController.captureRawJpegBytes(
+                onCaptured = { jpegBytes, rotation ->
+                    enqueueBackgroundJpegProcessAndSave(jpegBytes, rotation, config, effectiveQuality, savedBanner)
                 },
                 onError = {
                     val fallback = FallbackSceneGenerator.loadOrCreate(appContext)
@@ -1497,6 +1505,38 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         } else {
             val fallback = FallbackSceneGenerator.loadOrCreate(appContext)
             enqueueBackgroundProcessAndSave(fallback, 0, config, effectiveQuality, savedBanner)
+        }
+    }
+
+    private fun enqueueBackgroundJpegProcessAndSave(
+        jpegBytes: ByteArray,
+        rotationDegrees: Int,
+        config: CapturePostProcessConfig,
+        jpegQuality: Int,
+        savedMsg: String
+    ) {
+        val queued = pendingCounter.incrementAndGet()
+        _uiState.update { it.copy(pendingCaptureCount = queued) }
+
+        viewModelScope.launch(captureExportDispatcher) {
+            try {
+                val resolvedConfig = if (config.lutData == null && !config.preset.cubeFilePath.isNullOrBlank()) {
+                    config.copy(lutData = lutRepository.getParsedLutAsync(config.preset.cubeFilePath))
+                } else {
+                    config
+                }
+                val processed = OffscreenFilmProcessor.processRawJpegBytes(
+                    jpegBytes = jpegBytes,
+                    rotationDegrees = rotationDegrees,
+                    config = resolvedConfig
+                )
+                saveProcessedBitmapAndNotify(processed, config, jpegQuality, savedMsg)
+            } catch (t: Throwable) {
+                showBanner(t.message ?: "Save failed")
+            } finally {
+                val left = pendingCounter.decrementAndGet().coerceAtLeast(0)
+                _uiState.update { it.copy(pendingCaptureCount = left) }
+            }
         }
     }
 
@@ -1522,41 +1562,51 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
                 } finally {
                     source.recycle()
                 }
-
-                val result = try {
-                    mediaStoreSaver.saveBitmapToGallery(
-                        bitmap = processed,
-                        presetName = config.preset.name,
-                        jpegQuality = jpegQuality,
-                        telemetry = config.telemetry,
-                        isHalfFrame = config.cameraMode == CameraMode.X_HALF
-                    )
-                } finally {
-                    processed.recycle()
-                }
-
-                result.onSuccess { photo ->
-                    if (config.cameraMode == CameraMode.X_HALF) {
-                        preferences.incrementRollShot()
-                    }
-                    val exifSummary = "${config.telemetry.focalLengthMm}mm · ${config.telemetry.apertureLowerFormatted} · ${config.telemetry.shutterFormatted}s · ISO ${config.telemetry.iso}"
-                    preferences.setLastCapturedWidgetData(
-                        uri = photo.uriString,
-                        filmName = config.preset.name,
-                        exifSummary = exifSummary
-                    )
-                    WidgetUpdater.refreshAllWidgets(appContext)
-                    _uiState.update { state ->
-                        state.copy(recentPhotos = listOf(photo) + state.recentPhotos)
-                    }
-                    showBanner(savedMsg)
-                }.onFailure { err ->
-                    showBanner(err.message ?: "Save failed")
-                }
+                saveProcessedBitmapAndNotify(processed, config, jpegQuality, savedMsg)
+            } catch (t: Throwable) {
+                showBanner(t.message ?: "Save failed")
             } finally {
                 val left = pendingCounter.decrementAndGet().coerceAtLeast(0)
                 _uiState.update { it.copy(pendingCaptureCount = left) }
             }
+        }
+    }
+
+    private suspend fun saveProcessedBitmapAndNotify(
+        processed: Bitmap,
+        config: CapturePostProcessConfig,
+        jpegQuality: Int,
+        savedMsg: String
+    ) {
+        val result = try {
+            mediaStoreSaver.saveBitmapToGallery(
+                bitmap = processed,
+                presetName = config.preset.name,
+                jpegQuality = jpegQuality,
+                telemetry = config.telemetry,
+                isHalfFrame = config.cameraMode == CameraMode.X_HALF
+            )
+        } finally {
+            processed.recycle()
+        }
+
+        result.onSuccess { photo ->
+            if (config.cameraMode == CameraMode.X_HALF) {
+                preferences.incrementRollShot()
+            }
+            val exifSummary = "${config.telemetry.focalLengthMm}mm · ${config.telemetry.apertureLowerFormatted} · ${config.telemetry.shutterFormatted}s · ISO ${config.telemetry.iso}"
+            preferences.setLastCapturedWidgetData(
+                uri = photo.uriString,
+                filmName = config.preset.name,
+                exifSummary = exifSummary
+            )
+            WidgetUpdater.refreshAllWidgets(appContext)
+            _uiState.update { state ->
+                state.copy(recentPhotos = listOf(photo) + state.recentPhotos)
+            }
+            showBanner(savedMsg)
+        }.onFailure { err ->
+            showBanner(err.message ?: "Save failed")
         }
     }
 
@@ -1632,6 +1682,7 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         nikonShutterAudio.release()
         deviceTelemetry.release()
         glEngine.release()
+        captureExportExecutor.execute { OffscreenFilmProcessor.release() }
         captureExportExecutor.shutdown()
     }
 }

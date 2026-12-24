@@ -16,8 +16,8 @@ android {
     applicationId = "com.filmsim.studio.app"
     minSdk = 26
     targetSdk = 37
-    versionCode = 16
-    versionName = "16.0"
+    versionCode = 19
+    versionName = "19.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -1,9 +1,11 @@
 package com.filmsim.studio.app.gl
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.opengl.Matrix as GlMatrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -48,37 +50,486 @@ data class CapturePostProcessConfig(
     val zoomRatio: Float = 1f
 )
 
+data class OffscreenOutputGeometry(
+    val outWidth: Int,
+    val outHeight: Int,
+    val cropScaleX: Float,
+    val cropScaleY: Float,
+    val normalizedRotation: Int
+)
+
 object OffscreenFilmProcessor {
 
     private const val MAX_RENDER_EDGE = 4096
+
+    // Persistent Offscreen EGL14 + FBO + Pre-compiled Shader + Cached 3D LUT (bound to captureExportExecutor thread)
+    private var ownerThreadId: Long = -1L
+    private var eglDisplay: EGLDisplay? = null
+    private var eglContext: EGLContext? = null
+    private var dummyPbufferSurface: EGLSurface? = null
+    private var shaderProgram: FilmShaderProgram? = null
+    private var fboId: Int = 0
+    private var fboColorTexId: Int = 0
+    private var fboWidth: Int = 0
+    private var fboHeight: Int = 0
+    private var srcTexId: Int = 0
+    private var lutTexId: Int = 0
+    private var cachedLutRef: CubeLutData? = null
+    private var reusableReadBuffer: ByteBuffer? = null
+    private var reusableReadBufferBytes: Int = 0
+
+    /**
+     * Pre-warms the offscreen EGL14 context and compiles the GLSL film shader lazily on the
+     * dedicated export thread so even the very first shutter press has ZERO compilation delay.
+     */
+    fun warmUp() {
+        ensureEglInitialized()
+    }
+
+    /**
+     * Releases persistent offscreen GPU resources cleanly when ViewModel clears.
+     */
+    fun release() {
+        val display = eglDisplay
+        val context = eglContext
+        val pbuffer = dummyPbufferSurface
+        if (display == null || display == EGL14.EGL_NO_DISPLAY) return
+        runCatching {
+            if (Thread.currentThread().id == ownerThreadId &&
+                context != null && context != EGL14.EGL_NO_CONTEXT &&
+                pbuffer != null && pbuffer != EGL14.EGL_NO_SURFACE
+            ) {
+                EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)
+                val texIds = listOf(srcTexId, fboColorTexId, lutTexId).filter { it != 0 }.toIntArray()
+                if (texIds.isNotEmpty()) GLES30.glDeleteTextures(texIds.size, texIds, 0)
+                if (fboId != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+                shaderProgram?.release()
+            }
+            EGL14.eglMakeCurrent(
+                display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+            )
+            if (pbuffer != null && pbuffer != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(display, pbuffer)
+            }
+            if (context != null && context != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(display, context)
+            }
+            EGL14.eglTerminate(display)
+        }
+        eglDisplay = null
+        eglContext = null
+        dummyPbufferSurface = null
+        shaderProgram = null
+        fboId = 0
+        fboColorTexId = 0
+        fboWidth = 0
+        fboHeight = 0
+        srcTexId = 0
+        lutTexId = 0
+        cachedLutRef = null
+        reusableReadBuffer = null
+        reusableReadBufferBytes = 0
+        ownerThreadId = -1L
+    }
+
+    /**
+     * Fast path for raw camera JPEG bytes:
+     * 1. Decodes with smart power-of-2 `inSampleSize` if larger than [MAX_RENDER_EDGE].
+     * 2. Performs Rotation + Exact Aspect Ratio Crop + Downscale + Bilateral Smooth + 3D LUT
+     *    in ONE single persistent GPU FBO pass (zero CPU rotate/crop bitmap copies!).
+     * 3. Composites optional Quartz Date / Luna / Classic Watermark overlays.
+     */
+    fun processRawJpegBytes(
+        jpegBytes: ByteArray,
+        rotationDegrees: Int,
+        config: CapturePostProcessConfig
+    ): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+        val rawLargest = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (rawLargest / (sample * 2) >= MAX_RENDER_EDGE) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = false
+        }
+        val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOpts)
+            ?: error("Failed to decode captured JPEG")
+
+        return try {
+            processFullResBitmap(decoded, rotationDegrees, config)
+        } finally {
+            decoded.recycle()
+        }
+    }
 
     fun processFullResBitmap(
         sourceBitmap: Bitmap,
         rotationDegrees: Int,
         config: CapturePostProcessConfig
     ): Bitmap {
-        // 1. Apply sensor rotation & exact aspect ratio crop (65:24 XPAN, 4:3 MF, 3:2 X100VI, 2:3 X Half)
-        val oriented = rotateAndCropToMode(
-            source = sourceBitmap,
+        val geom = computeOutputGeometry(
+            srcW = sourceBitmap.width,
+            srcH = sourceBitmap.height,
             rotationDegrees = rotationDegrees,
-            cameraMode = config.cameraMode
+            targetAspect = config.cameraMode.targetAspect,
+            maxEdge = MAX_RENDER_EDGE
         )
 
-        // 2. Cap to GPU texture safe bounds to prevent OOM / GL_INVALID_VALUE
-        val bounded = scaleDownIfNeeded(oriented, MAX_RENDER_EDGE)
-        if (bounded !== oriented) oriented.recycle()
+        // Single-pass GPU rotate + aspect crop + scale + bilateral smooth + 3D LUT + WB/Tone
+        val graded = renderWithPersistentGpuFbo(sourceBitmap, geom, config)
+            ?: cpuFallbackRotateAndCrop(sourceBitmap, rotationDegrees, config.cameraMode)
 
-        // 3. Render through Offscreen EGL14 Pbuffer + FilmShaderProgram
-        val graded = renderWithEglPbuffer(bounded, config)
-        bounded.recycle()
-
-        // 4. Composite 2D Overlays (Quartz Date Stamp + Classic or Luna Gallery Watermark)
+        // Composite 2D Overlays (Quartz Date Stamp + Classic or Luna Gallery Watermark)
         val finalBitmap = applyOverlays(graded, config)
         if (finalBitmap !== graded) graded.recycle()
         return finalBitmap
     }
 
-    private fun rotateAndCropToMode(
+    /**
+     * Pure-Kotlin geometry calculation for single-pass GPU rotation + center cover-crop + max-edge cap.
+     */
+    fun computeOutputGeometry(
+        srcW: Int,
+        srcH: Int,
+        rotationDegrees: Int,
+        targetAspect: Float,
+        maxEdge: Int = MAX_RENDER_EDGE
+    ): OffscreenOutputGeometry {
+        val safeSrcW = srcW.coerceAtLeast(1)
+        val safeSrcH = srcH.coerceAtLeast(1)
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val swapped = (normRot == 90 || normRot == 270)
+        val rotW = if (swapped) safeSrcH else safeSrcW
+        val rotH = if (swapped) safeSrcW else safeSrcH
+
+        val curAspect = rotW.toFloat() / rotH.toFloat()
+        val cropW: Int
+        val cropH: Int
+        val scaleX: Float
+        val scaleY: Float
+        if (kotlin.math.abs(curAspect - targetAspect) < 0.015f) {
+            cropW = rotW
+            cropH = rotH
+            scaleX = 1f
+            scaleY = 1f
+        } else if (curAspect > targetAspect) {
+            cropH = rotH
+            cropW = (cropH * targetAspect).toInt().coerceIn(1, rotW)
+            scaleX = cropW.toFloat() / rotW.toFloat()
+            scaleY = 1f
+        } else {
+            cropW = rotW
+            cropH = (cropW / targetAspect).toInt().coerceIn(1, rotH)
+            scaleX = 1f
+            scaleY = cropH.toFloat() / rotH.toFloat()
+        }
+
+        val largest = maxOf(cropW, cropH)
+        val outW: Int
+        val outH: Int
+        if (largest > maxEdge) {
+            val ratio = maxEdge.toFloat() / largest.toFloat()
+            outW = (cropW * ratio).toInt().coerceAtLeast(1)
+            outH = (cropH * ratio).toInt().coerceAtLeast(1)
+        } else {
+            outW = cropW
+            outH = cropH
+        }
+
+        return OffscreenOutputGeometry(
+            outWidth = outW,
+            outHeight = outH,
+            cropScaleX = scaleX,
+            cropScaleY = scaleY,
+            normalizedRotation = normRot
+        )
+    }
+
+    /**
+     * Exact UV correction matrix in GL Bitmap Y-down orientation (`v=0` top, `v=1` bottom):
+     * `T(+0.5, +0.5) * R(-normalizedRotation) * S(cropScaleX, cropScaleY) * T(-0.5, -0.5)`
+     */
+    fun buildOffscreenCorrectionMatrix(
+        outMatrix: FloatArray,
+        geom: OffscreenOutputGeometry
+    ) {
+        GlMatrix.setIdentityM(outMatrix, 0)
+        GlMatrix.translateM(outMatrix, 0, 0.5f, 0.5f, 0f)
+        if (geom.normalizedRotation != 0) {
+            GlMatrix.rotateM(outMatrix, 0, -geom.normalizedRotation.toFloat(), 0f, 0f, 1f)
+        }
+        GlMatrix.scaleM(outMatrix, 0, geom.cropScaleX, geom.cropScaleY, 1f)
+        GlMatrix.translateM(outMatrix, 0, -0.5f, -0.5f, 0f)
+    }
+
+    private fun ensureEglInitialized(): Boolean {
+        val tid = Thread.currentThread().id
+        val curDisplay = eglDisplay
+        val curContext = eglContext
+        val curSurface = dummyPbufferSurface
+        if (curDisplay != null && curDisplay != EGL14.EGL_NO_DISPLAY &&
+            curContext != null && curContext != EGL14.EGL_NO_CONTEXT &&
+            curSurface != null && curSurface != EGL14.EGL_NO_SURFACE &&
+            ownerThreadId == tid && shaderProgram != null
+        ) {
+            if (EGL14.eglMakeCurrent(curDisplay, curSurface, curSurface, curContext)) {
+                return true
+            }
+        }
+        if (curDisplay != null && curDisplay != EGL14.EGL_NO_DISPLAY) {
+            release()
+        }
+
+        return try {
+            val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (display == EGL14.EGL_NO_DISPLAY) return false
+            val version = IntArray(2)
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
+
+            val attribList = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT or 0x0040,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            if (!EGL14.eglChooseConfig(display, attribList, 0, configs, 0, 1, numConfigs, 0) ||
+                configs[0] == null
+            ) {
+                EGL14.eglTerminate(display)
+                return false
+            }
+
+            val ctxAttribs = intArrayOf(
+                EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
+                EGL14.EGL_NONE
+            )
+            val context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+            if (context == EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglTerminate(display)
+                return false
+            }
+
+            val surfaceAttribs = intArrayOf(
+                EGL14.EGL_WIDTH, 1,
+                EGL14.EGL_HEIGHT, 1,
+                EGL14.EGL_NONE
+            )
+            val pbuffer = EGL14.eglCreatePbufferSurface(display, configs[0], surfaceAttribs, 0)
+            if (pbuffer == EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroyContext(display, context)
+                EGL14.eglTerminate(display)
+                return false
+            }
+
+            if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+                EGL14.eglDestroySurface(display, pbuffer)
+                EGL14.eglDestroyContext(display, context)
+                EGL14.eglTerminate(display)
+                return false
+            }
+
+            val prog = FilmShaderProgram(useExternalOes = false)
+            if (!prog.compile()) {
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                EGL14.eglDestroySurface(display, pbuffer)
+                EGL14.eglDestroyContext(display, context)
+                EGL14.eglTerminate(display)
+                return false
+            }
+
+            eglDisplay = display
+            eglContext = context
+            dummyPbufferSurface = pbuffer
+            shaderProgram = prog
+            ownerThreadId = tid
+            true
+        } catch (_: Throwable) {
+            release()
+            false
+        }
+    }
+
+    private fun ensureFboSize(width: Int, height: Int): Boolean {
+        if (fboId != 0 && fboColorTexId != 0 && fboWidth == width && fboHeight == height) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+            return true
+        }
+        if (fboColorTexId == 0) {
+            val tex = IntArray(1)
+            GLES30.glGenTextures(1, tex, 0)
+            fboColorTexId = tex[0]
+        }
+        if (fboId == 0) {
+            val fb = IntArray(1)
+            GLES30.glGenFramebuffers(1, fb, 0)
+            fboId = fb[0]
+        }
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboColorTexId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+            width, height, 0,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+        )
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER,
+            GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D,
+            fboColorTexId,
+            0
+        )
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            fboWidth = 0
+            fboHeight = 0
+            return false
+        }
+        fboWidth = width
+        fboHeight = height
+        return true
+    }
+
+    private fun renderWithPersistentGpuFbo(
+        input: Bitmap,
+        geom: OffscreenOutputGeometry,
+        config: CapturePostProcessConfig
+    ): Bitmap? {
+        if (!ensureEglInitialized()) return null
+        val program = shaderProgram ?: return null
+
+        return try {
+            val outW = geom.outWidth
+            val outH = geom.outHeight
+            if (!ensureFboSize(outW, outH)) return null
+
+            // Upload source bitmap directly to persistent GL_TEXTURE_2D (zero CPU rotate/crop copy!)
+            if (srcTexId == 0) {
+                val arr = IntArray(1)
+                GLES30.glGenTextures(1, arr, 0)
+                srcTexId = arr[0]
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTexId)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, input, 0)
+
+            // Upload 3D LUT ONLY when the active LUT actually changed (zero upload cost on rapid burst shots!)
+            val activeLut = if (!config.preset.isOriginalBypass) config.lutData else null
+            var activeLutTex = 0
+            if (activeLut != null) {
+                if (lutTexId == 0) {
+                    val lutArr = IntArray(1)
+                    GLES30.glGenTextures(1, lutArr, 0)
+                    lutTexId = lutArr[0]
+                    cachedLutRef = null
+                }
+                if (cachedLutRef !== activeLut) {
+                    activeLut.rgbaBuffer.position(0)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+                    GLES30.glTexImage3D(
+                        GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8,
+                        activeLut.size, activeLut.size, activeLut.size, 0,
+                        GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, activeLut.rgbaBuffer
+                    )
+                    cachedLutRef = activeLut
+                }
+                activeLutTex = lutTexId
+            }
+
+            val identity = FloatArray(16).apply { GlMatrix.setIdentityM(this, 0) }
+            val correction = FloatArray(16)
+            buildOffscreenCorrectionMatrix(correction, geom)
+
+            val state = RenderGradingState(
+                currentParams = config.preset.shaderParams,
+                previousParams = config.preset.shaderParams,
+                useLut = activeLutTex != 0 && !config.preset.isOriginalBypass,
+                lutSize = activeLut?.size?.toFloat() ?: 33f,
+                domainMin = activeLut?.domainMin ?: floatArrayOf(0f, 0f, 0f),
+                domainMax = activeLut?.domainMax ?: floatArrayOf(1f, 1f, 1f),
+                ev = config.evOffset,
+                temp = config.toneTemp,
+                tint = config.toneTint,
+                intensity = config.intensity,
+                wipeProgress = 1.0f,
+                showOriginal = config.preset.isOriginalBypass,
+                timeSeconds = (System.currentTimeMillis() % 10000L) / 1000f,
+                nightBoost = if (config.nightMode) 0.42f else 0f,
+                invertFlash = 0f,
+                quickContrast = config.quickContrast,
+                quickHighlights = config.quickHighlights,
+                quickShadows = config.quickShadows,
+                quickSaturation = config.quickSaturation,
+                wbKelvin = config.wbKelvin,
+                texelSizeX = 1f / input.width.coerceAtLeast(1).toFloat(),
+                texelSizeY = 1f / input.height.coerceAtLeast(1).toFloat(),
+                zoomSmoothFactor = (0.18f + (config.zoomRatio - 1f).coerceAtLeast(0f) * 0.24f).coerceIn(0.18f, 0.74f)
+            )
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+            GLES30.glViewport(0, 0, outW, outH)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            program.draw(
+                inputTextureId = srcTexId,
+                lutTextureId = activeLutTex,
+                stMatrix = identity,
+                correctionMatrix = correction,
+                state = state
+            )
+
+            val requiredBytes = outW * outH * 4
+            val pixelBuffer = if (reusableReadBuffer != null && reusableReadBufferBytes >= requiredBytes) {
+                reusableReadBuffer!!.also {
+                    it.clear()
+                    it.limit(requiredBytes)
+                }
+            } else {
+                ByteBuffer.allocateDirect(requiredBytes)
+                    .order(ByteOrder.nativeOrder())
+                    .also {
+                        reusableReadBuffer = it
+                        reusableReadBufferBytes = requiredBytes
+                    }
+            }
+
+            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 4)
+            GLES30.glReadPixels(
+                0, 0, outW, outH,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuffer
+            )
+            pixelBuffer.position(0)
+
+            val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            output.copyPixelsFromBuffer(pixelBuffer)
+            output
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun cpuFallbackRotateAndCrop(
         source: Bitmap,
         rotationDegrees: Int,
         cameraMode: CameraMode
@@ -111,171 +562,6 @@ object OffscreenFilmProcessor {
         val cropped = Bitmap.createBitmap(rotated, x, y, cropW, cropH)
         rotated.recycle()
         return cropped
-    }
-
-    private fun scaleDownIfNeeded(src: Bitmap, maxEdge: Int): Bitmap {
-        val largest = maxOf(src.width, src.height)
-        if (largest <= maxEdge) return src
-        val ratio = maxEdge.toFloat() / largest.toFloat()
-        val w = (src.width * ratio).toInt().coerceAtLeast(1)
-        val h = (src.height * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(src, w, h, true)
-    }
-
-    private fun renderWithEglPbuffer(input: Bitmap, config: CapturePostProcessConfig): Bitmap {
-        val width = input.width
-        val height = input.height
-        var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-        var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-        var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-        var shaderProgram: FilmShaderProgram? = null
-        val texturesToDelete = mutableListOf<Int>()
-
-        try {
-            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            val version = IntArray(2)
-            EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
-
-            val attribList = intArrayOf(
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT or 0x0040,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_NONE
-            )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val numConfigs = IntArray(1)
-            EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)
-            val eglConfig = configs[0] ?: return input.copy(Bitmap.Config.ARGB_8888, true)
-
-            val ctxAttribs = intArrayOf(
-                EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
-                EGL14.EGL_NONE
-            )
-            eglContext = EGL14.eglCreateContext(
-                eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0
-            )
-            if (eglContext == EGL14.EGL_NO_CONTEXT) {
-                return input.copy(Bitmap.Config.ARGB_8888, true)
-            }
-
-            val surfaceAttribs = intArrayOf(
-                EGL14.EGL_WIDTH, width,
-                EGL14.EGL_HEIGHT, height,
-                EGL14.EGL_NONE
-            )
-            eglSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, surfaceAttribs, 0)
-            if (eglSurface == EGL14.EGL_NO_SURFACE) {
-                return input.copy(Bitmap.Config.ARGB_8888, true)
-            }
-
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
-            GLES30.glViewport(0, 0, width, height)
-
-            shaderProgram = FilmShaderProgram(useExternalOes = false)
-            if (!shaderProgram.compile()) {
-                return input.copy(Bitmap.Config.ARGB_8888, true)
-            }
-
-            val srcTex = IntArray(1)
-            GLES30.glGenTextures(1, srcTex, 0)
-            texturesToDelete.add(srcTex[0])
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex[0])
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, input, 0)
-
-            var lutTexId = 0
-            if (!config.preset.isOriginalBypass) {
-                config.lutData?.let { lut ->
-                    val lutArr = IntArray(1)
-                    GLES30.glGenTextures(1, lutArr, 0)
-                    lutTexId = lutArr[0]
-                    texturesToDelete.add(lutTexId)
-                    lut.rgbaBuffer.position(0)
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-                    GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
-                    GLES30.glTexImage3D(
-                        GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8,
-                        lut.size, lut.size, lut.size, 0,
-                        GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, lut.rgbaBuffer
-                    )
-                }
-            }
-
-            val identity = FloatArray(16).apply { android.opengl.Matrix.setIdentityM(this, 0) }
-            val state = RenderGradingState(
-                currentParams = config.preset.shaderParams,
-                previousParams = config.preset.shaderParams,
-                useLut = lutTexId != 0 && !config.preset.isOriginalBypass,
-                lutSize = config.lutData?.size?.toFloat() ?: 33f,
-                domainMin = config.lutData?.domainMin ?: floatArrayOf(0f, 0f, 0f),
-                domainMax = config.lutData?.domainMax ?: floatArrayOf(1f, 1f, 1f),
-                ev = config.evOffset,
-                temp = config.toneTemp,
-                tint = config.toneTint,
-                intensity = config.intensity,
-                wipeProgress = 1.0f,
-                showOriginal = config.preset.isOriginalBypass,
-                timeSeconds = (System.currentTimeMillis() % 10000L) / 1000f,
-                nightBoost = if (config.nightMode) 0.42f else 0f,
-                invertFlash = 0f,
-                quickContrast = config.quickContrast,
-                quickHighlights = config.quickHighlights,
-                quickShadows = config.quickShadows,
-                quickSaturation = config.quickSaturation,
-                wbKelvin = config.wbKelvin,
-                texelSizeX = 1f / width.coerceAtLeast(1).toFloat(),
-                texelSizeY = 1f / height.coerceAtLeast(1).toFloat(),
-                zoomSmoothFactor = (0.18f + (config.zoomRatio - 1f).coerceAtLeast(0f) * 0.24f).coerceIn(0.18f, 0.74f)
-            )
-
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-            shaderProgram.draw(
-                inputTextureId = srcTex[0],
-                lutTextureId = lutTexId,
-                stMatrix = identity,
-                correctionMatrix = identity,
-                state = state
-            )
-            GLES30.glFinish()
-
-            val pixelBuffer = ByteBuffer.allocateDirect(width * height * 4)
-                .order(ByteOrder.nativeOrder())
-            GLES30.glReadPixels(
-                0, 0, width, height,
-                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixelBuffer
-            )
-            pixelBuffer.position(0)
-
-            val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            output.copyPixelsFromBuffer(pixelBuffer)
-            return output
-        } catch (_: Throwable) {
-            return input.copy(Bitmap.Config.ARGB_8888, true)
-        } finally {
-            if (texturesToDelete.isNotEmpty()) {
-                val arr = texturesToDelete.toIntArray()
-                GLES30.glDeleteTextures(arr.size, arr, 0)
-            }
-            shaderProgram?.release()
-            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(
-                    eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-                )
-                if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
-                if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-                EGL14.eglTerminate(eglDisplay)
-            }
-        }
     }
 
     private fun applyOverlays(graded: Bitmap, config: CapturePostProcessConfig): Bitmap {

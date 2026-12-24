@@ -1,17 +1,16 @@
 package com.filmsim.studio.app.ui.camera
 
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,49 +18,43 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -78,12 +71,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -99,7 +92,6 @@ import com.filmsim.studio.app.data.FocusTapState
 import com.filmsim.studio.app.data.GridMode
 import com.filmsim.studio.app.data.LensStop
 import com.filmsim.studio.app.data.MediaCaptureType
-import com.filmsim.studio.app.data.ShutterSoundMode
 import com.filmsim.studio.app.data.TimerMode
 import com.filmsim.studio.app.gl.FilmGlEngine
 import com.filmsim.studio.app.gl.LiveCameraViewport
@@ -120,17 +112,23 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pro Rangefinder / Cinema Deck Landscape Camera Workspace.
+ * Studio Pro 3-Bay Landscape Camera Workspace:
  *
- * Ergonomic two-thumb architecture with direct 1-tap outer shortcuts (zero menu hunting):
- * 1. LEFT THUMB RAIL (48dp frosted glass dock): Instant 1-tap Flash, Grid, Timer, 3D Skeleton, Settings.
- * 2. TOP HUD STRIP: Direct 1-tap Aspect/Body selector (`3:2 | 4:3 | X Half | XPAN`),
- *    1-tap Shutter Audio switcher (`Nikon Cơ | Nhẹ | Tắt`), and crisp live exposure readout.
- * 3. BOTTOM CREATIVE DECK (between left rail & right shutter deck):
- *    - Instant `< LUT >` quick film switcher pill (tap arrows to flip looks live, tap title to open Filmstrip)
- *    - Focal length stop pills (`1x • 2x • 3x`)
- *    - Inline 1-tap `EV` quick scrubber pill + direct `WB / Màu` button jumping straight to the 2D WB Shift pad!
- * 4. RIGHT THUMB GRIP COLUMN (108dp): `Ảnh | Video`, 46dp `Màu / LUT` indicator, 70dp Shutter, 44x44dp Gallery + Flip.
+ * 1. LEFT BAY (3 crisp vertical capsules on pure-black studio frame):
+ *    - Outer: Quick Shooting Tools (Flash, Grid, Timer, divider, Settings)
+ *    - Middle: Vertical Aspect/Body Switcher (`3:2`, `4:3`, `X Half`, `XPAN` — bright yellow active pill)
+ *    - Inner: Vertical LUT Intensity Ruler (`LUT` ... tick meter + white/yellow ring knob ... `75%`)
+ *
+ * 2. CENTER VIEWFINDER STAGE (edge-to-edge height, unobstructed bottom):
+ *    - Fitted live OpenGL preview with 4 crisp corner brackets + direct Tap-to-Focus
+ *    - Top center: Single ultra-clean exposure pill (`1/33 • F1.8 • ISO 233` or `1080p • 60fps • EIS`)
+ *    - Right inner edge: Vertical Focal Capsule (`3x` -> `2x` -> `1x` -> `0.6x`, solid white active circle)
+ *
+ * 3. RIGHT BAY (pro thumb ergonomics):
+ *    - Top: Wide `ẢNH | VIDEO` segmented switch pill
+ *    - Middle: Vertical EV Meter Capsule (`EV` top, yellow `0.0` mark, live `0.0` bottom readout)
+ *      + Vertically-centered right stack: `[Tune] WB` pill -> 70dp Shutter -> Gallery + Flip
+ *    - Bottom: Compact `< • ARRI LogC3... >` Quick LUT Switcher Pill
  */
 @Composable
 fun UnifiedCameraWorkspace(
@@ -140,9 +138,9 @@ fun UnifiedCameraWorkspace(
     onCycleFlash: () -> Unit,
     onCycleGrid: () -> Unit,
     onCycleTimer: () -> Unit,
-    onCycleShutterSound: () -> Unit,
     onOpenSettings: () -> Unit,
     onStepPreset: (Int) -> Unit,
+    onIntensityChange: (Float) -> Unit,
     onOpenLutTab: (Int) -> Unit,
     onCloseLutSheet: () -> Unit,
     onEvChange: (Float) -> Unit,
@@ -157,11 +155,9 @@ fun UnifiedCameraWorkspace(
     onShutter: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var isQuickEvOpen by remember { mutableStateOf(false) }
     var isDraggingFocusEv by remember { mutableStateOf(false) }
 
     val latestLutDrawerOpen by rememberUpdatedState(state.isLutDrawerOpen)
-    val latestQuickEvOpen by rememberUpdatedState(isQuickEvOpen)
     val latestOnCloseLutSheet by rememberUpdatedState(onCloseLutSheet)
     val latestOnTapFocus by rememberUpdatedState(onTapFocus)
     val latestOnOriginalHoldChange by rememberUpdatedState(onOriginalHoldChange)
@@ -174,11 +170,6 @@ fun UnifiedCameraWorkspace(
         }
     }
 
-    // Automatically close inline EV bar when LUT/Color sheet opens
-    LaunchedEffect(state.isLutDrawerOpen) {
-        if (state.isLutDrawerOpen) isQuickEvOpen = false
-    }
-
     val activeBody = if (state.settings.activeCameraMode.isShootingBody) {
         state.settings.activeCameraMode
     } else {
@@ -189,247 +180,259 @@ fun UnifiedCameraWorkspace(
         SimpleDateFormat("''yy MM dd", Locale.US).format(Date())
     }
 
-    Box(
+    // Smooth fade for inner sliders & bottom LUT pill when bottom FilmstripLutSheet opens (zero layout shift!)
+    val auxiliaryControlsAlpha by animateFloatAsState(
+        targetValue = if (state.isLutDrawerOpen) 0f else 1f,
+        animationSpec = tween(durationMillis = 150),
+        label = "aux_controls_alpha"
+    )
+
+    Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF050608))
-            .testTag("unified_camera_workspace")
+            .background(Color.Black)
+            .testTag("unified_camera_workspace"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1. FULL-BLEED ADAPTIVE LIVE VIEWFINDER STAGE
-        val viewportModifier = when (activeBody) {
-            CameraMode.X100VI -> Modifier.fillMaxSize()
-            CameraMode.X_HALF -> Modifier
+        // =========================================================================
+        // 1. LEFT CONTROL BAY (Tools | Aspect Ratio | LUT Intensity Ruler)
+        // =========================================================================
+        Row(
+            modifier = Modifier
                 .fillMaxHeight()
-                .aspectRatio(2f / 3f, matchHeightConstraintsFirst = true)
-            CameraMode.MEDIUM_FORMAT -> Modifier
-                .fillMaxHeight()
-                .aspectRatio(4f / 3f, matchHeightConstraintsFirst = true)
-            CameraMode.XPAN -> Modifier
-                .fillMaxWidth()
-                .aspectRatio(65f / 24f, matchHeightConstraintsFirst = false)
-            else -> Modifier.fillMaxSize()
-        }
-
-        // Direct pointerInput(Unit) on LiveCameraViewport (below HUD buttons, zero transparent overlay interception)
-        LiveCameraViewport(
-            engine = glEngine,
-            modifier = viewportModifier
-                .align(Alignment.Center)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { offset ->
-                            if (latestLutDrawerOpen) {
-                                latestOnCloseLutSheet()
-                            }
-                            if (latestQuickEvOpen) {
-                                isQuickEvOpen = false
-                            }
-                            latestOnTapFocus(
-                                offset.x,
-                                offset.y,
-                                size.width.toFloat().coerceAtLeast(1f),
-                                size.height.toFloat().coerceAtLeast(1f)
-                            )
-                        },
-                        onLongPress = {
-                            latestOnOriginalHoldChange(true)
-                        },
-                        onPress = {
-                            tryAwaitRelease()
-                            latestOnOriginalHoldChange(false)
-                        }
-                    )
-                }
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)
+                )
+                .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ViewfinderReticleOverlay(
-                gridMode = state.settings.gridMode,
-                focusPoint = null
-            )
-
-            // Crisp Tap-to-Focus Ring (pulsing yellow focusing -> green/white locked / AE spot) + Mini EV Bar
-            TapFocusReticleWithEvOverlay(
-                focusState = state.focusTapState,
-                evOffset = state.settings.evOffset,
-                hardwareEvRange = state.hardwareEvRange,
-                onEvChange = onEvChange,
-                onDragStateChange = { dragging -> isDraggingFocusEv = dragging }
-            )
-
-            if (state.timerCountdownSec > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(82.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .border(2.dp, NikonZColors.YellowPrimary, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "${state.timerCountdownSec}",
-                        style = OledMonoStyle.copy(fontSize = 34.sp, fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                }
-            }
-
-            if (activeBody == CameraMode.X_HALF && state.settings.quartzDateEnabled) {
-                Text(
-                    text = quartzDateString,
-                    style = OledMonoStyle.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.4.sp
-                    ),
-                    color = Color(0xFFFF9A2E),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp)
-                )
-            }
-        }
-
-        // Subtle left & right feathered scrims for razor-sharp floating icon readability
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .width(74.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color.Black.copy(alpha = 0.44f), Color.Transparent)
-                    )
-                )
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(138.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f))
-                    )
-                )
-        )
-
-        // 2. SAFE-AREA PRO RANGEFINDER DECK OVERLAY
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            // A. LEFT THUMB QUICK-SHORTCUT DOCK (Flash, Grid, Timer, Settings)
-            LeftQuickShortcutRail(
+            // Capsule 1: Flash, Grid, Timer, Settings
+            LeftQuickToolsCapsule(
                 state = state,
                 onCycleFlash = onCycleFlash,
                 onCycleGrid = onCycleGrid,
                 onCycleTimer = onCycleTimer,
-                onOpenSettings = onOpenSettings,
-                modifier = Modifier.align(Alignment.CenterStart)
+                onOpenSettings = onOpenSettings
             )
 
-            // B. TOP QUICK BAR: 1-Tap Aspect/Body Switcher + 1-Tap Shutter Sound + Compact Exposure Readout
-            if (state.isRecordingVideo) {
-                VideoRecordingHudPill(
-                    durationMs = state.recordingDurationMs,
-                    audioEnabled = state.isRecordingAudioActive,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(start = 60.dp, end = 120.dp)
-                )
+            // Capsule 2: Vertical Aspect Ratio / Body Switcher (3:2 | 4:3 | X Half | XPAN)
+            LeftAspectBodyCapsule(
+                activeBody = activeBody,
+                onSelectBody = onSelectBody
+            )
+
+            // Capsule 3: Vertical LUT Intensity Ruler (LUT ... 75%)
+            LeftLutIntensityCapsule(
+                intensity = state.settings.intensity,
+                interactive = !state.isLutDrawerOpen,
+                onIntensityChange = onIntensityChange,
+                modifier = Modifier.alpha(auxiliaryControlsAlpha)
+            )
+        }
+
+        // =========================================================================
+        // 2. CENTER VIEWFINDER STAGE (Full-Height Fitted Aspect Frame + Top/Bottom HUD)
+        // =========================================================================
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.Center
+        ) {
+            val targetRatio = when (activeBody) {
+                CameraMode.X100VI -> 3f / 2f
+                CameraMode.MEDIUM_FORMAT -> 4f / 3f
+                CameraMode.X_HALF -> 2f / 3f
+                CameraMode.XPAN -> 65f / 24f
+                else -> 3f / 2f
+            }
+            val stageRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else 1.5f
+            val fittedViewportModifier = if (stageRatio >= targetRatio) {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(targetRatio, matchHeightConstraintsFirst = true)
             } else {
-                TopCinemaDeckStrip(
-                    activeBody = activeBody,
-                    state = state,
-                    onSelectBody = onSelectBody,
-                    onCycleShutterSound = onCycleShutterSound,
-                    onOpenReloadRoll = onOpenReloadRoll,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(start = 60.dp, end = 120.dp)
-                )
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(targetRatio, matchHeightConstraintsFirst = false)
             }
 
-            // C. INLINE QUICK EV SCRUBBER (appears smoothly above bottom deck on 1-tap of EV pill)
-            AnimatedVisibility(
-                visible = isQuickEvOpen && !state.isLutDrawerOpen,
-                enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 2 },
-                exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 62.dp, end = 152.dp, bottom = 54.dp)
+            // Live OpenGL Camera Viewport (direct Tap-to-Focus with zero overlay interception)
+            LiveCameraViewport(
+                engine = glEngine,
+                modifier = fittedViewportModifier
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                if (latestLutDrawerOpen) {
+                                    latestOnCloseLutSheet()
+                                }
+                                latestOnTapFocus(
+                                    offset.x,
+                                    offset.y,
+                                    size.width.toFloat().coerceAtLeast(1f),
+                                    size.height.toFloat().coerceAtLeast(1f)
+                                )
+                            },
+                            onLongPress = {
+                                latestOnOriginalHoldChange(true)
+                            },
+                            onPress = {
+                                tryAwaitRelease()
+                                latestOnOriginalHoldChange(false)
+                            }
+                        )
+                    }
             ) {
-                QuickInlineEvBar(
+                ViewfinderReticleOverlay(
+                    gridMode = state.settings.gridMode,
+                    focusPoint = null
+                )
+
+                // Crisp Tap-to-Focus Ring + Mini Inline EV Bar
+                TapFocusReticleWithEvOverlay(
+                    focusState = state.focusTapState,
                     evOffset = state.settings.evOffset,
                     hardwareEvRange = state.hardwareEvRange,
                     onEvChange = onEvChange,
-                    onReset = { onEvChange(0f) }
+                    onDragStateChange = { dragging -> isDraggingFocusEv = dragging }
                 )
-            }
 
-            // D. BOTTOM CREATIVE DECK: < LUT > Quick Flip + Focal Pills + EV + Direct WB/Color Tab Button
-            AnimatedVisibility(
-                visible = !state.isLutDrawerOpen,
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(120)),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 62.dp, end = 122.dp)
-            ) {
-                BottomCreativeShortcutsBar(
-                    state = state,
-                    isQuickEvOpen = isQuickEvOpen,
-                    onStepPreset = onStepPreset,
-                    onOpenLutFilmstrip = { onOpenLutTab(0) },
-                    onSelectLens = onSelectLens,
-                    onToggleQuickEv = { isQuickEvOpen = !isQuickEvOpen },
-                    onOpenColorAdjustTab = {
-                        isQuickEvOpen = false
-                        onOpenLutTab(1)
+                if (state.timerCountdownSec > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(82.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .border(2.dp, NikonZColors.YellowPrimary, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${state.timerCountdownSec}",
+                            style = OledMonoStyle.copy(fontSize = 34.sp, fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
                     }
-                )
+                }
+
+                if (activeBody == CameraMode.X_HALF && state.settings.quartzDateEnabled) {
+                    Text(
+                        text = quartzDateString,
+                        style = OledMonoStyle.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.4.sp
+                        ),
+                        color = Color(0xFFFF9A2E),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                    )
+                }
             }
 
-            // E. QUICK VERTICAL CAMERA-METER EV SLIDER (~16dp left of centered 70dp shutter, hides smoothly when LUT sheet opens)
-            AnimatedVisibility(
+            // TOP CENTER: Single Clean Exposure / Recording Telemetry Pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .padding(top = 12.dp)
+            ) {
+                if (state.isRecordingVideo) {
+                    VideoRecordingHudPill(
+                        durationMs = state.recordingDurationMs,
+                        audioEnabled = state.isRecordingAudioActive
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val telemetryText = if (state.mediaCaptureType == MediaCaptureType.VIDEO) {
+                            "1080p • ${state.negotiatedFps}fps • EIS"
+                        } else {
+                            "${state.telemetry.shutterFormatted} • ${state.telemetry.apertureFormatted} • ISO ${state.telemetry.iso}"
+                        }
+                        Text(
+                            text = telemetryText,
+                            style = OledMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                            color = Color.White.copy(alpha = 0.90f),
+                            maxLines = 1,
+                            modifier = Modifier
+                                .testTag("top_exposure_telemetry_pill")
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0x960B0D12))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+
+                        if (activeBody == CameraMode.X_HALF) {
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "%02d/%d",
+                                    state.settings.rollShotCount,
+                                    state.settings.rollCapacity
+                                ),
+                                style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = FilmColors.OledAmber,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("xhalf_roll_counter")
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0x960B0D12))
+                                    .border(0.8.dp, FilmColors.OledAmber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onOpenReloadRoll)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // RIGHT INNER EDGE OF VIEWFINDER: Vertical Focal Capsule (3x -> 2x -> 1x -> 0.6x)
+            // Bottom edge of viewfinder stays 100% open & unobstructed.
+            androidx.compose.animation.AnimatedVisibility(
                 visible = !state.isLutDrawerOpen,
-                enter = fadeIn(tween(160)),
+                enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(120)),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    // Right column is 108dp wide; centered 70dp shutter's left edge sits at 89dp from right edge -> 105dp = exact 16dp gap
-                    .padding(end = 105.dp)
+                    .padding(end = 10.dp)
             ) {
-                ShutterSideVerticalEvSlider(
-                    evOffset = state.settings.evOffset,
-                    evRange = state.hardwareEvRange,
-                    evStep = state.hardwareEvStep,
-                    onEvChange = onEvChange
+                VerticalFocalCapsule(
+                    lenses = state.availableLenses,
+                    activeZoomRatio = state.activeZoomRatio,
+                    onSelectLens = onSelectLens
                 )
             }
-
-            // F. RIGHT THUMB GRIP COLUMN (108dp): Ảnh|Video, 46dp LUT, 70dp Shutter, 44x44dp Gallery + Flip
-            FloatingRightGlassControls(
-                state = state,
-                onSelectMediaType = onSelectMediaType,
-                onToggleLutSheet = { onOpenLutTab(0) },
-                onShutter = onShutter,
-                onOpenGallery = onOpenGallery,
-                onSwitchCamera = onSwitchCamera,
-                modifier = Modifier.align(Alignment.CenterEnd)
-            )
         }
+
+        // =========================================================================
+        // 3. RIGHT CONTROL BAY (Ảnh|Video | EV + WB/Shutter/Gallery+Flip | < • LUT >)
+        // =========================================================================
+        RightStudioControlBay(
+            state = state,
+            auxiliaryAlpha = auxiliaryControlsAlpha,
+            onSelectMediaType = onSelectMediaType,
+            onEvChange = onEvChange,
+            onOpenColorAdjustTab = { onOpenLutTab(1) },
+            onToggleLutSheet = { onOpenLutTab(0) },
+            onShutter = onShutter,
+            onOpenGallery = onOpenGallery,
+            onSwitchCamera = onSwitchCamera,
+            onStepPreset = onStepPreset
+        )
     }
 }
 
 /**
- * Ergonomic Left-Edge Vertical Frosted Capsule Dock (48dp wide).
- * Gives instant 1-tap access to Flash, Grid, Timer, and Settings under the left thumb.
+ * Left Bay Capsule 1: Flash, Grid, Timer, subtle divider, Settings.
  */
 @Composable
-private fun LeftQuickShortcutRail(
+private fun LeftQuickToolsCapsule(
     state: FilmSimUiState,
     onCycleFlash: () -> Unit,
     onCycleGrid: () -> Unit,
@@ -438,7 +441,6 @@ private fun LeftQuickShortcutRail(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-
     val flashIcon = when (state.settings.flashMode) {
         FlashMode.AUTO -> Icons.Filled.FlashAuto
         FlashMode.ON -> Icons.Filled.FlashOn
@@ -450,11 +452,6 @@ private fun LeftQuickShortcutRail(
         FlashMode.OFF -> ""
     }
     val gridIcon = if (state.settings.gridMode == GridMode.OFF) Icons.Filled.GridOff else Icons.Filled.GridOn
-    val gridBadge = when (state.settings.gridMode) {
-        GridMode.OFF -> ""
-        GridMode.THIRDS -> "3x3"
-        GridMode.GOLDEN -> "φ"
-    }
     val timerBadge = when (state.settings.timerMode) {
         TimerMode.OFF -> ""
         TimerMode.SEC_3 -> "3s"
@@ -463,16 +460,16 @@ private fun LeftQuickShortcutRail(
 
     Column(
         modifier = modifier
-            .width(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0x880B0D13))
-            .border(0.9.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
-            .padding(vertical = 3.dp)
+            .width(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF07080C))
+            .border(0.85.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(22.dp))
+            .padding(vertical = 4.dp)
             .testTag("left_quick_shortcut_rail"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        RailShortcutButton(
+        RailToolButton(
             icon = flashIcon,
             badge = flashBadge,
             contentDescription = "Flash",
@@ -480,15 +477,15 @@ private fun LeftQuickShortcutRail(
             tag = "shortcut_flash_btn",
             onClick = onCycleFlash
         )
-        RailShortcutButton(
+        RailToolButton(
             icon = gridIcon,
-            badge = gridBadge,
+            badge = "",
             contentDescription = strings.quickGrid,
             active = state.settings.gridMode != GridMode.OFF,
             tag = "shortcut_grid_btn",
             onClick = onCycleGrid
         )
-        RailShortcutButton(
+        RailToolButton(
             icon = Icons.Filled.Timer,
             badge = timerBadge,
             contentDescription = strings.quickTimer,
@@ -497,15 +494,15 @@ private fun LeftQuickShortcutRail(
             onClick = onCycleTimer
         )
 
-        // Subtle divider before Studio Settings gear
         Box(
             modifier = Modifier
-                .width(24.dp)
+                .padding(vertical = 3.dp)
+                .width(22.dp)
                 .height(0.8.dp)
-                .background(Color.White.copy(alpha = 0.14f))
+                .background(Color.White.copy(alpha = 0.16f))
         )
 
-        RailShortcutButton(
+        RailToolButton(
             icon = Icons.Filled.Settings,
             badge = "",
             contentDescription = strings.settingsTitle,
@@ -517,7 +514,7 @@ private fun LeftQuickShortcutRail(
 }
 
 @Composable
-private fun RailShortcutButton(
+private fun RailToolButton(
     icon: ImageVector,
     badge: String,
     contentDescription: String,
@@ -529,16 +526,11 @@ private fun RailShortcutButton(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag(tag)
-            .size(38.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(
-                if (active) NikonZColors.YellowPrimary.copy(alpha = 0.22f)
+                if (active) NikonZColors.YellowPrimary.copy(alpha = 0.20f)
                 else Color.Transparent
-            )
-            .border(
-                width = if (active) 1.dp else 0.dp,
-                color = if (active) NikonZColors.YellowPrimary.copy(alpha = 0.78f) else Color.Transparent,
-                shape = CircleShape
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -546,14 +538,14 @@ private fun RailShortcutButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.88f),
-            modifier = Modifier.size(18.dp)
+            tint = if (active) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.90f),
+            modifier = Modifier.size(19.dp)
         )
         if (badge.isNotEmpty()) {
             Text(
                 text = badge,
                 style = OledMonoStyle.copy(fontSize = 7.sp, fontWeight = FontWeight.ExtraBold),
-                color = if (active) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.90f),
+                color = if (active) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.88f),
                 maxLines = 1,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -564,21 +556,15 @@ private fun RailShortcutButton(
 }
 
 /**
- * Floating Top Cinema Deck Strip:
- * - Direct 1-tap Aspect/Body Segmented Pill (`3:2 | 4:3 | X Half | XPAN`)
- * - 1-tap Shutter Audio Toggle Pill (`Z-MECH | NHẸ | TẮT`)
- * - Clean, ultra-compact Exposure Readout (`1/250 • F1.8 • ISO 200` or `1080p 60`)
+ * Left Bay Capsule 2: Vertical Aspect Ratio / Body Switcher (`3:2`, `4:3`, `X Half`, `XPAN`)
+ * with bright Nikon Yellow highlighted pill for the active mode.
  */
 @Composable
-private fun TopCinemaDeckStrip(
+private fun LeftAspectBodyCapsule(
     activeBody: CameraMode,
-    state: FilmSimUiState,
     onSelectBody: (CameraMode) -> Unit,
-    onCycleShutterSound: () -> Unit,
-    onOpenReloadRoll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val strings = LocalAppStrings.current
     val bodies = listOf(
         CameraMode.X100VI to "3:2",
         CameraMode.MEDIUM_FORMAT to "4:3",
@@ -586,153 +572,298 @@ private fun TopCinemaDeckStrip(
         CameraMode.XPAN to "XPAN"
     )
 
-    val (soundIcon, soundLabel, soundActive) = when (state.settings.shutterSoundMode) {
-        ShutterSoundMode.NIKON_MECHANICAL -> Triple(Icons.Filled.VolumeUp, strings.shutterNikonMech, true)
-        ShutterSoundMode.SOFT -> Triple(Icons.Filled.VolumeDown, strings.shutterSoft, true)
-        ShutterSoundMode.CUSTOM -> Triple(
-            Icons.Filled.VolumeUp,
-            state.settings.customShutterAudioName.ifBlank { strings.shutterCustomLabel }.take(12),
-            true
-        )
-        ShutterSoundMode.OFF -> Triple(Icons.Filled.VolumeOff, strings.shutterMute, false)
-    }
-
-    Row(
+    Column(
         modifier = modifier
-            .horizontalScroll(rememberScrollState())
-            .testTag("top_cinema_deck_strip"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .width(48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF07080C))
+            .border(0.85.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
+            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .testTag("left_aspect_body_capsule"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // 1. Direct 1-tap Aspect Ratio / Body Switcher
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0x880B0D13))
-                .border(0.85.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
-                .padding(2.5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            bodies.forEach { (mode, label) ->
-                val selected = mode == activeBody
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("top_body_${mode.name.lowercase()}")
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (selected) NikonZColors.YellowPrimary else Color.Transparent)
-                        .clickable { onSelectBody(mode) }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        fontFamily = SpaceGroteskFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        color = if (selected) Color(0xFF0E0F14) else Color.White.copy(alpha = 0.84f),
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        // 2. Direct 1-tap Mechanical Shutter Sound Toggle Pill
-        Row(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("top_shutter_sound_pill")
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0x840B0D13))
-                .border(
-                    width = 0.85.dp,
-                    color = if (soundActive) NikonZColors.YellowPrimary.copy(alpha = 0.48f)
-                    else Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(16.dp)
-                )
-                .clickable(onClick = onCycleShutterSound)
-                .padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = soundIcon,
-                contentDescription = strings.shutterSoundModeLabel,
-                tint = if (soundActive) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.56f),
-                modifier = Modifier.size(13.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = soundLabel,
-                fontFamily = SpaceGroteskFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 9.5.sp,
-                color = if (soundActive) Color.White else Color.White.copy(alpha = 0.62f),
-                maxLines = 1
-            )
-        }
-
-        // 3. Compact Exposure / Video FPS Telemetry Pill
-        val telemetryText = if (state.mediaCaptureType == MediaCaptureType.VIDEO) {
-            "1080p • ${state.negotiatedFps}fps"
-        } else {
-            "${state.telemetry.shutterFormatted} • ${state.telemetry.apertureFormatted} • ISO ${state.telemetry.iso}"
-        }
-        Text(
-            text = telemetryText,
-            style = OledMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
-            color = Color.White.copy(alpha = 0.78f),
-            maxLines = 1,
-            modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0x660B0D13))
-                .border(0.7.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 9.dp, vertical = 5.dp)
-        )
-
-        // X Half Roll Counter only in X Half mode
-        if (activeBody == CameraMode.X_HALF) {
-            Text(
-                text = String.format(
-                    Locale.US,
-                    "%02d/%d",
-                    state.settings.rollShotCount,
-                    state.settings.rollCapacity
-                ),
-                style = OledMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                color = FilmColors.OledAmber,
+        bodies.forEach { (mode, label) ->
+            val selected = mode == activeBody
+            Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .minimumInteractiveComponentSize()
-                    .testTag("xhalf_roll_counter")
+                    .testTag("top_body_${mode.name.lowercase()}")
+                    .height(36.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0x840B0D13))
-                    .border(0.8.dp, FilmColors.OledAmber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenReloadRoll)
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-            )
+                    .background(if (selected) NikonZColors.YellowPrimary else Color.Transparent)
+                    .clickable { onSelectBody(mode) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                    fontSize = 10.5.sp,
+                    color = if (selected) Color(0xFF0A0B0F) else Color.White.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
 
 /**
- * Bottom Creative Shortcuts Bar (between Left Rail and Right Shutter Deck):
- * 1. Instant `< LUT Name >` Quick-Flip Pill (tap arrows to cycle presets live, tap label to open Filmstrip)
- * 2. Focal Length Stop Pill (`1x • 2x • 3x`)
- * 3. Direct `EV` Quick Toggle Pill + Direct `WB / Màu` Shortcut (jumps straight to 2D WB Shift & Color Adjust tab)
+ * Left Bay Capsule 3: Vertical LUT Intensity Ruler (`LUT` at top, precision tick scale +
+ * white circle knob with bright Nikon Yellow ring, live `%` readout at bottom).
+ * Drag or tap to adjust LUT intensity from 0% to 100%, double-tap to reset to 100%.
  */
 @Composable
-private fun BottomCreativeShortcutsBar(
-    state: FilmSimUiState,
-    isQuickEvOpen: Boolean,
-    onStepPreset: (Int) -> Unit,
-    onOpenLutFilmstrip: () -> Unit,
+private fun LeftLutIntensityCapsule(
+    intensity: Float,
+    interactive: Boolean,
+    onIntensityChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val view = LocalView.current
+    var isDragging by remember { mutableStateOf(false) }
+
+    val latestIntensity by rememberUpdatedState(intensity.coerceIn(0f, 1f))
+    val latestOnChange by rememberUpdatedState(onIntensityChange)
+    val latestInteractive by rememberUpdatedState(interactive)
+
+    var lastStepIdx by remember { mutableStateOf((intensity.coerceIn(0f, 1f) * 20f).roundToInt()) }
+    LaunchedEffect(intensity) {
+        if (!isDragging) {
+            lastStepIdx = (intensity.coerceIn(0f, 1f) * 20f).roundToInt()
+        }
+    }
+
+    fun emitIntensity(raw: Float) {
+        val clamped = raw.coerceIn(0f, 1f)
+        val pctInt = (clamped * 100f).roundToInt()
+        val notchIdx = (pctInt / 5)
+        if (notchIdx != lastStepIdx) {
+            lastStepIdx = notchIdx
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        latestOnChange(pctInt / 100f)
+    }
+
+    Column(
+        modifier = modifier
+            .width(38.dp)
+            .height(226.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(Color(0xFF07080C))
+            .border(
+                width = if (isDragging) 1.dp else 0.85.dp,
+                color = if (isDragging) NikonZColors.YellowPrimary.copy(alpha = 0.65f)
+                else Color.White.copy(alpha = 0.22f),
+                shape = RoundedCornerShape(19.dp)
+            )
+            .padding(vertical = 8.dp)
+            .testTag("left_lut_intensity_slider"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "LUT",
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 9.5.sp,
+            color = Color.White.copy(alpha = 0.90f),
+            maxLines = 1
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { pos ->
+                            if (!latestInteractive) return@detectTapGestures
+                            val padPx = 10.dp.toPx()
+                            val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
+                            val fracFromBottom = (1f - ((pos.y - padPx) / usableH)).coerceIn(0f, 1f)
+                            emitIntensity(fracFromBottom)
+                        },
+                        onDoubleTap = {
+                            if (!latestInteractive) return@detectTapGestures
+                            lastStepIdx = 20
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            latestOnChange(1.0f)
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    var startVal = 1f
+                    var cumDy = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            if (!latestInteractive) return@detectVerticalDragGestures
+                            isDragging = true
+                            startVal = latestIntensity
+                            cumDy = 0f
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (!latestInteractive) return@detectVerticalDragGestures
+                            change.consume()
+                            cumDy += dragAmount
+                            val padPx = 10.dp.toPx()
+                            val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
+                            val delta = -cumDy / usableH
+                            emitIntensity(startVal + delta)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .width(26.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 10.dp)
+            ) {
+                val cx = size.width * 0.5f
+                val h = size.height
+                val clamped = intensity.coerceIn(0f, 1f)
+                val knobY = h * (1f - clamped)
+
+                // Subtle center hairline track
+                drawLine(
+                    color = Color.White.copy(alpha = 0.24f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // Horizontal scale ticks (16 divisions, major ticks at 0%, 25%, 50%, 75%, 100%)
+                val steps = 16
+                for (i in 0..steps) {
+                    val y = h * (i.toFloat() / steps.toFloat())
+                    val isMajor = (i % 4 == 0)
+                    val halfW = if (isMajor) 5.8.dp.toPx() else 2.8.dp.toPx()
+                    val strokeW = if (isMajor) 1.25.dp.toPx() else 0.85.dp.toPx()
+                    val alpha = if (isMajor) 0.78f else 0.36f
+                    drawLine(
+                        color = Color.White.copy(alpha = alpha),
+                        start = Offset(cx - halfW, y),
+                        end = Offset(cx + halfW, y),
+                        strokeWidth = strokeW
+                    )
+                }
+
+                // Knob matching mockup: dark outer halo + bright Nikon Yellow ring + solid white center
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.78f),
+                    radius = 8.2.dp.toPx(),
+                    center = Offset(cx, knobY)
+                )
+                drawCircle(
+                    color = NikonZColors.YellowPrimary,
+                    radius = 7.4.dp.toPx(),
+                    center = Offset(cx, knobY),
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 4.6.dp.toPx(),
+                    center = Offset(cx, knobY)
+                )
+            }
+        }
+
+        Text(
+            text = "${(intensity.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+            style = OledMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+            color = Color.White.copy(alpha = 0.90f),
+            maxLines = 1,
+            modifier = Modifier.testTag("left_lut_intensity_pct")
+        )
+    }
+}
+
+/**
+ * Vertical Focal Length Capsule (`3x` -> `2x` -> `1x` -> `0.6x`) positioned cleanly along
+ * the right inner edge of the center viewfinder, aligned vertically with the EV meter and Shutter.
+ */
+@Composable
+private fun VerticalFocalCapsule(
+    lenses: List<LensStop>,
+    activeZoomRatio: Float,
     onSelectLens: (LensStop) -> Unit,
-    onToggleQuickEv: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val baseStops = if (lenses.isNotEmpty()) lenses.take(4) else listOf(
+        LensStop("1x", 24, 1.0f),
+        LensStop("2x", 50, 2.0f),
+        LensStop("3x", 75, 3.0f)
+    )
+    // Display descending top-to-bottom (`3x`, `2x`, `1x`, `0.6x`) matching studio mockup
+    val verticalStops = baseStops.reversed()
+
+    Column(
+        modifier = modifier
+            .testTag("compact_focal_pill")
+            .width(42.dp)
+            .clip(RoundedCornerShape(21.dp))
+            .background(Color(0x9C0B0D12))
+            .border(0.85.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(21.dp))
+            .padding(vertical = 6.dp, horizontal = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        verticalStops.forEach { stop ->
+            val selected = abs(activeZoomRatio - stop.zoomRatio) < 0.18f
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("focal_stop_${stop.zoomLabel}")
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color.White else Color.Transparent)
+                    .clickable { onSelectLens(stop) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stop.zoomLabel,
+                    style = OledMonoStyle.copy(
+                        fontSize = if (stop.zoomLabel.length >= 4) 9.5.sp else 10.5.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                    ),
+                    color = if (selected) Color(0xFF0A0B0F) else Color.White.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Right Pro Control Bay (exact mockup architecture):
+ * - Top: Wide `ẢNH | VIDEO` segmented pill
+ * - Middle: Tall Vertical EV Meter Capsule (`EV` top, yellow `0.0` bar, live `0.0` bottom readout) +
+ *   Right thumb column (`[Tune] WB` pill -> 70dp Shutter -> Gallery + Flip)
+ * - Bottom: Compact `< • ARRI LogC3... >` Quick LUT Switcher Pill
+ */
+@Composable
+private fun RightStudioControlBay(
+    state: FilmSimUiState,
+    auxiliaryAlpha: Float,
+    onSelectMediaType: (MediaCaptureType) -> Unit,
+    onEvChange: (Float) -> Unit,
     onOpenColorAdjustTab: () -> Unit,
+    onToggleLutSheet: () -> Unit,
+    onShutter: () -> Unit,
+    onOpenGallery: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onStepPreset: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    val hasEvShift = abs(state.settings.evOffset) > 0.05f
     val hasWbOrToneShift = abs(state.settings.toneTemp) > 0.02f ||
         abs(state.settings.toneTint) > 0.02f ||
         state.settings.wbKelvinEnabled ||
@@ -740,228 +871,264 @@ private fun BottomCreativeShortcutsBar(
         abs(state.settings.quickHighlights) > 0.02f ||
         abs(state.settings.quickShadows) > 0.02f ||
         abs(state.settings.quickSaturation) > 0.02f
+    val wbHighlighted = hasWbOrToneShift || (state.isLutDrawerOpen && state.activeLutSheetTab == 1)
 
-    Row(
+    Column(
         modifier = modifier
-            .horizontalScroll(rememberScrollState())
-            .testTag("bottom_creative_shortcuts_bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .fillMaxHeight()
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical)
+            )
+            .padding(start = 8.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+            .width(152.dp)
+            .testTag("right_control_column"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // 1. Instant < LUT > Quick Switcher Pill
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0x8E0B0D13))
-                .border(0.9.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
-                .padding(horizontal = 2.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("quick_lut_prev_btn")
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable { onStepPreset(-1) },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = "Previous LUT",
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("viewfinder_lut_badge")
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenLutFilmstrip)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(Color(state.activePreset.accentHex))
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (state.isShowingOriginal) strings.originalShortLabel
-                    else state.activePreset.shortDisplayName,
-                    fontFamily = SpaceGroteskFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 108.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("quick_lut_next_btn")
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable { onStepPreset(1) },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Next LUT",
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
-        // 2. Focal Length Stop Pill (1x • 2x • 3x)
-        UltraMinimalFocalPill(
-            lenses = state.availableLenses,
-            activeZoomRatio = state.activeZoomRatio,
-            onSelectLens = onSelectLens
+        // 1. TOP: Wide ẢNH | VIDEO Switch Pill
+        PhotoVideoSwitchPill(
+            activeType = state.mediaCaptureType,
+            isRecording = state.isRecordingVideo,
+            onSelect = onSelectMediaType,
+            modifier = Modifier.fillMaxWidth()
         )
 
-        // 3. Direct 1-Tap Quick EV Pill
+        // 2. MIDDLE (weight 1f): Vertical EV Meter Capsule (left) + Centered Shutter Stack (right)
         Row(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("shortcut_ev_pill")
-                .clip(RoundedCornerShape(18.dp))
-                .background(
-                    when {
-                        isQuickEvOpen -> NikonZColors.YellowPrimary.copy(alpha = 0.24f)
-                        hasEvShift -> Color(0x9812141C)
-                        else -> Color(0x880B0D13)
-                    }
-                )
-                .border(
-                    width = if (isQuickEvOpen || hasEvShift) 1.dp else 0.85.dp,
-                    color = when {
-                        isQuickEvOpen -> NikonZColors.YellowPrimary
-                        hasEvShift -> NikonZColors.YellowPrimary.copy(alpha = 0.65f)
-                        else -> Color.White.copy(alpha = 0.16f)
-                    },
-                    shape = RoundedCornerShape(18.dp)
-                )
-                .clickable(onClick = onToggleQuickEv)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Exposure,
-                contentDescription = "EV",
-                tint = if (isQuickEvOpen || hasEvShift) NikonZColors.YellowPrimary else Color.White,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = if (hasEvShift) String.format(Locale.US, "%+.1f", state.settings.evOffset) else "EV",
-                style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                color = if (isQuickEvOpen || hasEvShift) NikonZColors.YellowPrimary else Color.White,
-                maxLines = 1
-            )
-        }
-
-        // 4. Direct 1-Tap WB / Color Adjust Shortcut (opens straight to 2D WB Shift & Sliders tab!)
-        Row(
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("shortcut_wb_color_pill")
-                .clip(RoundedCornerShape(18.dp))
-                .background(
-                    if (hasWbOrToneShift) NikonZColors.YellowPrimary.copy(alpha = 0.20f)
-                    else Color(0x880B0D13)
-                )
-                .border(
-                    width = if (hasWbOrToneShift) 1.dp else 0.85.dp,
-                    color = if (hasWbOrToneShift) NikonZColors.YellowPrimary.copy(alpha = 0.78f)
-                    else Color.White.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(18.dp)
-                )
-                .clickable(onClick = onOpenColorAdjustTab)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Tune,
-                contentDescription = strings.tabColorAdjust,
-                tint = if (hasWbOrToneShift) NikonZColors.YellowPrimary else Color.White,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = if (state.settings.wbKelvinEnabled) "${state.settings.wbKelvin}K" else "WB",
-                style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                color = if (hasWbOrToneShift) NikonZColors.YellowPrimary else Color.White,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun QuickInlineEvBar(
-    evOffset: Float,
-    hardwareEvRange: ClosedFloatingPointRange<Float>,
-    onEvChange: (Float) -> Unit,
-    onReset: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .widthIn(min = 240.dp, max = 330.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xD80D0F16))
-            .border(0.9.dp, NikonZColors.YellowPrimary.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp, vertical = 5.dp)
-            .testTag("quick_inline_ev_bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "EV",
-            style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold),
-            color = NikonZColors.YellowPrimary
-        )
-        Slider(
-            value = evOffset.coerceIn(hardwareEvRange.start, hardwareEvRange.endInclusive),
-            onValueChange = onEvChange,
-            valueRange = hardwareEvRange,
-            colors = SliderDefaults.colors(
-                thumbColor = NikonZColors.YellowPrimary,
-                activeTrackColor = NikonZColors.YellowPrimary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.22f)
-            ),
             modifier = Modifier
                 .weight(1f)
-                .height(24.dp)
-                .testTag("quick_inline_ev_slider")
-        )
-        Text(
-            text = String.format(Locale.US, "%+.1f", evOffset),
-            style = OledMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
-            color = Color.White,
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Left: Tall Vertical Camera-Meter EV Capsule (`EV` top, `0.0` center yellow bar, live readout bottom)
+            ShutterSideVerticalEvSlider(
+                evOffset = state.settings.evOffset,
+                evRange = state.hardwareEvRange,
+                evStep = state.hardwareEvStep,
+                interactive = !state.isLutDrawerOpen,
+                onEvChange = onEvChange,
+                modifier = Modifier.alpha(auxiliaryAlpha)
+            )
+
+            // Right: Centered Shutter Column (`[Tune] WB` pill -> 70dp Shutter dead-center -> Gallery + Flip)
+            Column(
+                modifier = Modifier.width(98.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                // Sleek Horizontal `[Tune] WB` Pill right above the Shutter button
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("shortcut_wb_color_pill")
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(
+                            if (wbHighlighted) NikonZColors.YellowPrimary.copy(alpha = 0.22f)
+                            else Color(0xFF0A0B0F)
+                        )
+                        .border(
+                            width = if (wbHighlighted) 1.dp else 0.85.dp,
+                            color = if (wbHighlighted) NikonZColors.YellowPrimary.copy(alpha = 0.85f)
+                            else Color.White.copy(alpha = 0.24f),
+                            shape = RoundedCornerShape(17.dp)
+                        )
+                        .clickable(onClick = onOpenColorAdjustTab)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = strings.tabColorAdjust,
+                        tint = if (wbHighlighted) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (state.settings.wbKelvinEnabled) "${state.settings.wbKelvin}K" else "WB",
+                        style = OledMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                        color = if (wbHighlighted) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.92f),
+                        maxLines = 1
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Exact Vertical Center: Locked 70dp Clean Pro Shutter Button
+                CleanProShutterButton(
+                    onShutterClick = onShutter,
+                    isVideoMode = state.mediaCaptureType == MediaCaptureType.VIDEO,
+                    isRecordingVideo = state.isRecordingVideo,
+                    timerCountdownSec = state.timerCountdownSec
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Gallery + Switch Camera Row
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val latestThumb = state.recentPhotos.firstOrNull()?.uriString
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("right_gallery_button")
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color(0xFF0A0B0F))
+                            .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(13.dp))
+                            .clickable(onClick = onOpenGallery),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!latestThumb.isNullOrBlank()) {
+                            AsyncImage(
+                                model = Uri.parse(latestThumb),
+                                contentDescription = strings.galleryTitle,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.PhotoLibrary,
+                                contentDescription = strings.galleryTitle,
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("right_switch_camera_button")
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A0B0F))
+                            .border(1.dp, Color.White.copy(alpha = 0.32f), CircleShape)
+                            .clickable(onClick = onSwitchCamera),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Cameraswitch,
+                            contentDescription = "Switch Camera",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. BOTTOM: Compact `< • ARRI LogC3... >` Quick LUT Switcher Pill
+        BottomRightLutQuickPill(
+            state = state,
+            interactive = !state.isLutDrawerOpen,
+            onStepPreset = onStepPreset,
+            onOpenLutFilmstrip = onToggleLutSheet,
             modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onReset)
-                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .fillMaxWidth()
+                .alpha(auxiliaryAlpha)
         )
     }
 }
 
 /**
- * Slim Vertical Camera-Meter EV Slider positioned ~16dp directly left of the centered 70dp shutter button.
+ * Bottom-Right Quick LUT Flip Pill (`<  • ARRI LogC3...  >`).
+ * Tap `<` / `>` to step through presets live; tap the name to open the Filmstrip LUT sheet.
+ */
+@Composable
+private fun BottomRightLutQuickPill(
+    state: FilmSimUiState,
+    interactive: Boolean,
+    onStepPreset: (Int) -> Unit,
+    onOpenLutFilmstrip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    Row(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(Color(0xFF07080C))
+            .border(0.85.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(19.dp))
+            .padding(horizontal = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("quick_lut_prev_btn")
+                .size(26.dp)
+                .clip(CircleShape)
+                .clickable(enabled = interactive) { onStepPreset(-1) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Previous LUT",
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .testTag("viewfinder_lut_badge")
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(enabled = interactive, onClick = onOpenLutFilmstrip)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(Color(state.activePreset.accentHex))
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (state.isShowingOriginal) strings.originalShortLabel
+                else state.activePreset.shortDisplayName,
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 10.5.sp,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("quick_lut_next_btn")
+                .size(26.dp)
+                .clip(CircleShape)
+                .clickable(enabled = interactive) { onStepPreset(1) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Next LUT",
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Tall Symmetric Vertical Camera-Meter EV Capsule positioned directly left of the centered 70dp shutter button,
+ * visually matching the left `LUT` intensity capsule (`EV` label at top, precision 1/3 EV ticks + yellow `0.0`
+ * bar + crisp white dot in the center, and live numeric readout `0.0` / `+0.7` / `-1.0` at bottom).
  *
- * - Ruler height: 152dp, ergonomic touch zone: 38dp wide, centered strictly on the shutter's horizontal axis.
- * - Draws precision 1/3 EV minor ticks, 1.0 EV major ticks, and a prominent `0.0` center reference mark.
- * - Displays compact value readout (`+0.7`, `-1.0`, `0.0`) when dragging or whenever EV != 0.
  * - Snaps smoothly to 1/3 EV notches (using active lens `evRange` & `evStep`), gently attracts to `0.0`
  *   within ±0.14 EV, fires `CLOCK_TICK` haptic on every crossed 1/3 EV notch, and resets immediately to `0.0`
  *   on double-tap.
@@ -971,6 +1138,7 @@ private fun ShutterSideVerticalEvSlider(
     evOffset: Float,
     evRange: ClosedFloatingPointRange<Float>,
     evStep: Float,
+    interactive: Boolean,
     onEvChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -987,6 +1155,7 @@ private fun ShutterSideVerticalEvSlider(
     val latestMax by rememberUpdatedState(maxEv)
     val latestSpan by rememberUpdatedState(span)
     val latestStep by rememberUpdatedState(notchStep)
+    val latestInteractive by rememberUpdatedState(interactive)
     val latestOnEvChange by rememberUpdatedState(onEvChange)
 
     var lastNotchIndex by remember { mutableStateOf((evOffset / notchStep).roundToInt()) }
@@ -997,7 +1166,11 @@ private fun ShutterSideVerticalEvSlider(
     }
 
     val isNonZero = abs(evOffset) > 0.05f
-    val showReadout = isDragging || isNonZero
+    val bottomLabelText = if (!isNonZero) {
+        "0.0"
+    } else {
+        String.format(Locale.US, "%+.1f", evOffset)
+    }
 
     fun applyRawEv(rawEv: Float) {
         val clamped = rawEv.coerceIn(latestMin, latestMax)
@@ -1016,66 +1189,49 @@ private fun ShutterSideVerticalEvSlider(
         latestOnEvChange(snapped)
     }
 
-    Box(
+    Column(
         modifier = modifier
             .width(38.dp)
-            .height(152.dp)
-            .testTag("shutter_side_vertical_ev_slider"),
-        contentAlignment = Alignment.Center
-    ) {
-        // Floating compact EV readout above the ruler (offset keeps 0.0 mark locked to shutter centerline)
-        if (showReadout) {
-            val labelText = if (abs(evOffset) <= 0.05f) {
-                "0.0"
-            } else {
-                String.format(Locale.US, "%+.1f", evOffset)
-            }
-            Text(
-                text = labelText,
-                style = OledMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold),
-                color = if (isNonZero) NikonZColors.YellowPrimary else Color.White,
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = (-20).dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xC80B0D13))
-                    .border(
-                        width = 0.75.dp,
-                        color = if (isNonZero) NikonZColors.YellowPrimary.copy(alpha = 0.65f)
-                        else Color.White.copy(alpha = 0.25f),
-                        shape = RoundedCornerShape(8.dp)
-                    )
-                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                    .testTag("shutter_side_ev_readout")
+            .height(216.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(Color(0xFF07080C))
+            .border(
+                width = if (isDragging) 1.dp else 0.85.dp,
+                color = if (isDragging) NikonZColors.YellowPrimary.copy(alpha = 0.65f)
+                else Color.White.copy(alpha = 0.22f),
+                shape = RoundedCornerShape(19.dp)
             )
-        }
+            .padding(vertical = 8.dp)
+            .testTag("shutter_side_vertical_ev_slider"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "EV",
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 9.5.sp,
+            color = if (isNonZero || isDragging) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.90f),
+            maxLines = 1
+        )
 
-        // Interactive 38dp x 152dp touch zone with vertical drag, tap-to-jump, and double-tap 0.0 reset
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(19.dp))
-                .background(
-                    if (isDragging) Color(0x6E0B0D13)
-                    else Color(0x2E0B0D13)
-                )
-                .border(
-                    width = if (isDragging) 0.9.dp else 0.55.dp,
-                    color = if (isDragging) NikonZColors.YellowPrimary.copy(alpha = 0.50f)
-                    else Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(19.dp)
-                )
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { pos ->
-                            val padPx = 12.dp.toPx()
+                            if (!latestInteractive) return@detectTapGestures
+                            val padPx = 10.dp.toPx()
                             val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
                             val fracFromBottom = (1f - ((pos.y - padPx) / usableH)).coerceIn(0f, 1f)
                             val targetEv = latestMin + fracFromBottom * latestSpan
                             applyRawEv(targetEv)
                         },
                         onDoubleTap = {
+                            if (!latestInteractive) return@detectTapGestures
                             lastNotchIndex = 0
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             latestOnEvChange(0f)
@@ -1087,6 +1243,7 @@ private fun ShutterSideVerticalEvSlider(
                     var cumulativeDy = 0f
                     detectVerticalDragGestures(
                         onDragStart = {
+                            if (!latestInteractive) return@detectVerticalDragGestures
                             isDragging = true
                             dragStartEv = latestEv
                             cumulativeDy = 0f
@@ -1094,9 +1251,10 @@ private fun ShutterSideVerticalEvSlider(
                         onDragEnd = { isDragging = false },
                         onDragCancel = { isDragging = false },
                         onVerticalDrag = { change, dragAmount ->
+                            if (!latestInteractive) return@detectVerticalDragGestures
                             change.consume()
                             cumulativeDy += dragAmount
-                            val padPx = 12.dp.toPx()
+                            val padPx = 10.dp.toPx()
                             val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
                             val deltaEv = (-cumulativeDy / usableH) * latestSpan
                             applyRawEv(dragStartEv + deltaEv)
@@ -1109,7 +1267,7 @@ private fun ShutterSideVerticalEvSlider(
                 modifier = Modifier
                     .width(26.dp)
                     .fillMaxHeight()
-                    .padding(vertical = 12.dp)
+                    .padding(vertical = 10.dp)
             ) {
                 val w = size.width
                 val h = size.height
@@ -1125,7 +1283,7 @@ private fun ShutterSideVerticalEvSlider(
 
                 // Subtle center hairline rail
                 drawLine(
-                    color = Color.White.copy(alpha = 0.20f),
+                    color = Color.White.copy(alpha = 0.24f),
                     start = Offset(cx, 0f),
                     end = Offset(cx, h),
                     strokeWidth = 1.dp.toPx()
@@ -1141,9 +1299,9 @@ private fun ShutterSideVerticalEvSlider(
                     val isMajor = (tIdx % 3) == 0
 
                     val halfLen = when {
-                        isZero -> 8.5.dp.toPx()
+                        isZero -> 8.2.dp.toPx()
                         isMajor -> 5.5.dp.toPx()
-                        else -> 3.0.dp.toPx()
+                        else -> 2.8.dp.toPx()
                     }
                     val strokeW = when {
                         isZero -> 1.8.dp.toPx()
@@ -1151,8 +1309,8 @@ private fun ShutterSideVerticalEvSlider(
                         else -> 0.85.dp.toPx()
                     }
                     val tickColor = when {
-                        isZero -> if (!isNonZero) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.92f)
-                        isMajor -> Color.White.copy(alpha = 0.72f)
+                        isZero -> NikonZColors.YellowPrimary
+                        isMajor -> Color.White.copy(alpha = 0.78f)
                         else -> Color.White.copy(alpha = 0.36f)
                     }
 
@@ -1174,64 +1332,27 @@ private fun ShutterSideVerticalEvSlider(
                     )
                 }
 
-                // Precision camera-meter indicator dot/thumb
+                // Precision camera-meter indicator dot (crisp white at 0.0, Nikon Yellow when adjusted)
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.60f),
-                    radius = if (isDragging) 6.5.dp.toPx() else 5.2.dp.toPx(),
+                    color = Color.Black.copy(alpha = 0.70f),
+                    radius = if (isDragging) 6.2.dp.toPx() else 5.0.dp.toPx(),
                     center = Offset(cx, currentY)
                 )
                 drawCircle(
                     color = if (isNonZero || isDragging) NikonZColors.YellowPrimary else Color.White,
-                    radius = if (isDragging) 4.8.dp.toPx() else 3.6.dp.toPx(),
+                    radius = if (isDragging) 4.6.dp.toPx() else 3.8.dp.toPx(),
                     center = Offset(cx, currentY)
                 )
             }
         }
-    }
-}
 
-@Composable
-private fun UltraMinimalFocalPill(
-    lenses: List<LensStop>,
-    activeZoomRatio: Float,
-    onSelectLens: (LensStop) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val displayStops = if (lenses.isNotEmpty()) lenses.take(4) else listOf(
-        LensStop("1x", 24, 1.0f),
-        LensStop("2x", 50, 2.0f),
-        LensStop("3x", 75, 3.0f)
-    )
-    Row(
-        modifier = modifier
-            .testTag("compact_focal_pill")
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0x880B0D13))
-            .border(0.85.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
-            .padding(horizontal = 3.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        displayStops.forEach { stop ->
-            val selected = abs(activeZoomRatio - stop.zoomRatio) < 0.18f
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("focal_stop_${stop.zoomLabel}")
-                    .clip(CircleShape)
-                    .background(if (selected) Color.White else Color.Transparent)
-                    .clickable { onSelectLens(stop) }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stop.zoomLabel,
-                    style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                    color = if (selected) Color(0xFF0E0E13) else Color.White.copy(alpha = 0.86f),
-                    maxLines = 1
-                )
-            }
-        }
+        Text(
+            text = bottomLabelText,
+            style = OledMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+            color = if (isNonZero) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.90f),
+            maxLines = 1,
+            modifier = Modifier.testTag("shutter_side_ev_readout")
+        )
     }
 }
 
@@ -1240,8 +1361,6 @@ private fun UltraMinimalFocalPill(
  * - FOCUSING: pulsing Nikon Yellow corner square reticle.
  * - LOCKED: crisp Green/White locked focus frame.
  * - AE_ONLY (Fixed Focus 0.6x Ultrawide / Front): crisp White/Amber spot-AE circle.
- * - Accompanying mini vertical EV scrubber appears cleanly right beside the focus ring
- *   (flipping to the left side when tapped near the right edge of the viewfinder).
  */
 @Composable
 private fun TapFocusReticleWithEvOverlay(
@@ -1283,11 +1402,12 @@ private fun TapFocusReticleWithEvOverlay(
         val centerY = (focusState.y * pxH).toInt()
         val placeEvOnLeft = focusState.x > 0.72f
 
+        val density = LocalDensity.current
         val reticleSizeDp = 64.dp
-        val reticleHalfPx = with(androidx.compose.ui.platform.LocalDensity.current) { (reticleSizeDp / 2).roundToPx() }
-        val evBarOffsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }
-        val evBarHalfHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.roundToPx() }
-        val evBarHalfWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.roundToPx() }
+        val reticleHalfPx = with(density) { (reticleSizeDp / 2).roundToPx() }
+        val evBarOffsetPx = with(density) { 46.dp.roundToPx() }
+        val evBarHalfHeightPx = with(density) { 56.dp.roundToPx() }
+        val evBarHalfWidthPx = with(density) { 18.dp.roundToPx() }
 
         // 1. Focus / AE Reticle centered on exact tap point
         Box(
@@ -1302,7 +1422,6 @@ private fun TapFocusReticleWithEvOverlay(
                 val strokeW = 2.4.dp.toPx()
                 val pad = 3.dp.toPx()
                 if (focusState.status == FocusRingStatus.AE_ONLY) {
-                    // Circular spot-AE ring for Fixed Focus lenses (0.6x / Front)
                     drawCircle(
                         color = Color.Black.copy(alpha = 0.40f),
                         radius = size.minDimension * 0.44f,
@@ -1314,7 +1433,6 @@ private fun TapFocusReticleWithEvOverlay(
                         style = Stroke(width = strokeW)
                     )
                 } else {
-                    // Crisp pro rangefinder focus square with inner ticks
                     val boxSize = Size(size.width - pad * 2f, size.height - pad * 2f)
                     drawRoundRect(
                         color = Color.Black.copy(alpha = 0.40f),
@@ -1396,7 +1514,6 @@ private fun TapFocusReticleWithEvOverlay(
                     val norm = ((evOffset.coerceIn(hardwareEvRange.start, hardwareEvRange.endInclusive) - hardwareEvRange.start) / spanEv).coerceIn(0f, 1f)
                     val thumbY = bottomY - norm * (bottomY - topY)
 
-                    // Subtle dark shadow + bright vertical rail
                     drawLine(
                         color = Color.Black.copy(alpha = 0.48f),
                         start = Offset(trackX, topY),
@@ -1409,7 +1526,6 @@ private fun TapFocusReticleWithEvOverlay(
                         end = Offset(trackX, bottomY),
                         strokeWidth = 1.6.dp.toPx()
                     )
-                    // Center zero tick
                     val midY = (topY + bottomY) / 2f
                     drawLine(
                         color = NikonZColors.YellowPrimary,
@@ -1417,7 +1533,6 @@ private fun TapFocusReticleWithEvOverlay(
                         end = Offset(trackX + 4.dp.toPx(), midY),
                         strokeWidth = 1.5.dp.toPx()
                     )
-                    // Glowing sun thumb circle
                     drawCircle(
                         color = Color.Black.copy(alpha = 0.55f),
                         radius = 7.5.dp.toPx(),
@@ -1444,168 +1559,6 @@ private fun TapFocusReticleWithEvOverlay(
                     color = Color.White,
                     maxLines = 1
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloatingRightGlassControls(
-    state: FilmSimUiState,
-    onSelectMediaType: (MediaCaptureType) -> Unit,
-    onToggleLutSheet: () -> Unit,
-    onShutter: () -> Unit,
-    onOpenGallery: () -> Unit,
-    onSwitchCamera: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val strings = LocalAppStrings.current
-    val hasActiveColorLook = !state.activePreset.isOriginalBypass ||
-        abs(state.settings.toneTemp) > 0.02f ||
-        abs(state.settings.toneTint) > 0.02f ||
-        state.settings.wbKelvinEnabled ||
-        abs(state.settings.quickContrast) > 0.02f ||
-        abs(state.settings.quickHighlights) > 0.02f ||
-        abs(state.settings.quickShadows) > 0.02f ||
-        abs(state.settings.quickSaturation) > 0.02f ||
-        abs(state.settings.evOffset) > 0.05f
-
-    Column(
-        modifier = modifier
-            .width(108.dp)
-            .fillMaxHeight()
-            .testTag("right_control_column"),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // 1. TOP HALF (weight 1f): Photo|Video switch at top + 46dp Màu/LUT anchored 14dp above center shutter
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            PhotoVideoSwitchPill(
-                activeType = state.mediaCaptureType,
-                isRecording = state.isRecordingVideo,
-                onSelect = onSelectMediaType,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 13.dp) // 13dp + 1dp minInteractive bottom = exact 14dp gap above shutter
-                    .minimumInteractiveComponentSize()
-                    .testTag("right_lut_drawer_button")
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            state.isLutDrawerOpen -> NikonZColors.YellowPrimary.copy(alpha = 0.26f)
-                            hasActiveColorLook -> Color(0x9412141C)
-                            else -> Color(0x780E1016)
-                        }
-                    )
-                    .border(
-                        width = if (state.isLutDrawerOpen || hasActiveColorLook) 1.4.dp else 0.9.dp,
-                        color = when {
-                            state.isLutDrawerOpen -> NikonZColors.YellowPrimary
-                            hasActiveColorLook -> NikonZColors.YellowPrimary.copy(alpha = 0.72f)
-                            else -> Color.White.copy(alpha = 0.24f)
-                        },
-                        shape = CircleShape
-                    )
-                    .clickable(onClick = onToggleLutSheet),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Palette,
-                    contentDescription = strings.colorLutButton,
-                    tint = if (state.isLutDrawerOpen) NikonZColors.YellowPrimary
-                    else if (hasActiveColorLook) Color(state.activePreset.accentHex)
-                    else Color.White,
-                    modifier = Modifier.size(21.dp)
-                )
-                if (hasActiveColorLook) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 7.dp, end = 7.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(NikonZColors.YellowPrimary)
-                    )
-                }
-            }
-        }
-
-        // 2. EXACT VERTICAL CENTER (50% HEIGHT): Locked 70dp Pro Shutter Button — never shifts
-        CleanProShutterButton(
-            onShutterClick = onShutter,
-            isVideoMode = state.mediaCaptureType == MediaCaptureType.VIDEO,
-            isRecordingVideo = state.isRecordingVideo,
-            timerCountdownSec = state.timerCountdownSec
-        )
-
-        // 3. BOTTOM HALF (weight 1f): 44dp Gallery + 44dp Switch Camera anchored 14dp below center shutter
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp, bottom = 12.dp), // 12dp + 2dp minInteractive top = exact 14dp gap below shutter
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val latestThumb = state.recentPhotos.firstOrNull()?.uriString
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("right_gallery_button")
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Color(0x840E1016))
-                        .border(1.1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(13.dp))
-                        .clickable(onClick = onOpenGallery),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!latestThumb.isNullOrBlank()) {
-                        AsyncImage(
-                            model = Uri.parse(latestThumb),
-                            contentDescription = strings.galleryTitle,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.PhotoLibrary,
-                            contentDescription = strings.galleryTitle,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("right_switch_camera_button")
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x840E1016))
-                        .border(1.1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
-                        .clickable(onClick = onSwitchCamera),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Cameraswitch,
-                        contentDescription = "Switch Camera",
-                        tint = Color.White,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
             }
         }
     }

@@ -151,7 +151,7 @@ fun CameraStudioScreen(
             )
         }
 
-        // 1. PRO RANGEFINDER CINEMA DECK WORKSPACE (ALL KEY SHORTCUTS 1-TAP OUTSIDE)
+        // 1. STUDIO PRO 3-BAY LANDSCAPE CAMERA WORKSPACE
         UnifiedCameraWorkspace(
             state = state,
             glEngine = viewModel.glEngine,
@@ -159,9 +159,9 @@ fun CameraStudioScreen(
             onCycleFlash = viewModel::cycleFlashMode,
             onCycleGrid = viewModel::cycleGridMode,
             onCycleTimer = viewModel::cycleTimerMode,
-            onCycleShutterSound = viewModel::cycleShutterSoundMode,
             onOpenSettings = { viewModel.setSettingsDialogVisible(true) },
             onStepPreset = viewModel::stepPreset,
+            onIntensityChange = viewModel::setIntensity,
             onOpenLutTab = viewModel::openOrToggleLutSheetTab,
             onCloseLutSheet = viewModel::closeLutDrawer,
             onEvChange = { ev -> viewModel.setEvOffset(ev, triggerHaptic = false) },
@@ -182,14 +182,14 @@ fun CameraStudioScreen(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
-            // Non-blocking compact Save / Status Toast Pill (below top HUD bar, never covers controls)
+            // Non-blocking compact Save / Status Toast Pill (below top exposure pill inside viewfinder)
             AnimatedVisibility(
                 visible = state.statusBannerMessage != null && !state.isRecordingVideo,
                 enter = fadeIn(tween(160)),
                 exit = fadeOut(tween(180)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 52.dp, start = 76.dp, end = 136.dp)
+                    .padding(top = 48.dp, start = 156.dp, end = 170.dp)
             ) {
                 state.statusBannerMessage?.let { msg ->
                     Text(
@@ -207,14 +207,14 @@ fun CameraStudioScreen(
                 }
             }
 
-            // Compact Processing Queue Pill (offset clear of right cluster)
+            // Compact Processing Queue Pill (offset clear of right bay)
             AnimatedVisibility(
                 visible = state.pendingCaptureCount > 0,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 14.dp, end = 134.dp)
+                    .padding(top = 12.dp, end = 172.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -271,7 +271,7 @@ fun CameraStudioScreen(
             }
 
             // Wide Translucent Bottom Filmstrip LUT & Color Adjust Sheet
-            // Anchored along bottom-start clear of the right floating Shutter cluster so live capture stays instant!
+            // Sits cleanly clear of the right shutter column so live capture stays instant!
             if (state.isLutDrawerOpen) {
                 BackHandler(onBack = viewModel::closeLutDrawer)
             }
@@ -281,9 +281,8 @@ fun CameraStudioScreen(
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    // Start: 14dp left margin + 48dp left rail + 12dp gap = 74dp
-                    // End:   14dp right margin + 108dp right shutter deck + 12dp gap = 134dp
-                    .padding(start = 74.dp, end = 134.dp, bottom = 12.dp)
+                    // Clear of left Tools+Aspect capsules (~110dp) and right Shutter stack (~118dp)
+                    .padding(start = 112.dp, end = 118.dp, bottom = 10.dp)
             ) {
                 FilmstripLutSheet(
                     activeTab = state.activeLutSheetTab,

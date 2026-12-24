@@ -582,24 +582,25 @@ fun PhotoVideoSwitchPill(
     val strings = LocalAppStrings.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0x9A0D0F15))
-            .border(0.9.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
-            .padding(2.5.dp),
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xAA08090D))
+            .border(0.9.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(22.dp))
+            .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val options = listOf(
-            Triple(MediaCaptureType.PHOTO, Icons.Filled.CameraAlt, strings.modePhoto),
-            Triple(MediaCaptureType.VIDEO, Icons.Filled.Videocam, strings.modeVideo)
+            Triple(MediaCaptureType.PHOTO, Icons.Filled.CameraAlt, strings.modePhoto.uppercase(Locale.getDefault())),
+            Triple(MediaCaptureType.VIDEO, Icons.Filled.Videocam, strings.modeVideo.uppercase(Locale.getDefault()))
         )
         options.forEach { (type, icon, label) ->
             val selected = type == activeType
             Row(
                 modifier = Modifier
+                    .weight(1f)
                     .minimumInteractiveComponentSize()
                     .testTag("capture_type_${type.name.lowercase()}")
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(
                         when {
                             selected && type == MediaCaptureType.VIDEO -> FilmColors.Crimson
@@ -608,27 +609,28 @@ fun PhotoVideoSwitchPill(
                         }
                     )
                     .clickable(enabled = !isRecording) { onSelect(type) }
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
                     tint = when {
                         selected && type == MediaCaptureType.VIDEO -> Color.White
-                        selected -> Color(0xFF0E0F14)
+                        selected -> Color(0xFF0B0C10)
                         else -> Color.White.copy(alpha = 0.72f)
                     },
-                    modifier = Modifier.size(11.dp)
+                    modifier = Modifier.size(13.dp)
                 )
-                Spacer(modifier = Modifier.width(3.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = label,
-                    style = OledMonoStyle.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                    style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold),
                     color = when {
                         selected && type == MediaCaptureType.VIDEO -> Color.White
-                        selected -> Color(0xFF0E0F14)
-                        else -> Color.White.copy(alpha = 0.74f)
+                        selected -> Color(0xFF0B0C10)
+                        else -> Color.White.copy(alpha = 0.76f)
                     },
                     maxLines = 1,
                     softWrap = false

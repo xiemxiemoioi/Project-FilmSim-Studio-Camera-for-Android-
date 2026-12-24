@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.filmsim.studio.app.camera.MildVideoStabilizer
+import com.filmsim.studio.app.camera.VideoStabilizationTransform
 import com.filmsim.studio.app.data.FilmPreset
 import com.filmsim.studio.app.data.FilmShaderParams
 import java.util.concurrent.atomic.AtomicBoolean
@@ -132,6 +134,12 @@ class FilmGlEngine(
     @Volatile private var wipeStartTimeMs = 0L
     @Volatile private var invertFlashStartMs = 0L
     @Volatile private var lastPresetId = ""
+
+    // Gentle real-time gyroscope micro-EIS (active ONLY in Video mode -> zero photo battery draw)
+    private val mildVideoStabilizer = MildVideoStabilizer(context)
+    @Volatile private var videoEisEnabled = false
+    private var videoEisBlend = 0f
+    private var lastEisStepMs = 0L
 
     private val startTimeMs = SystemClock.uptimeMillis()
 
@@ -290,6 +298,20 @@ class FilmGlEngine(
         cameraDisplayRotationDegrees = ((displayRotationDegrees % 360) + 360) % 360
         cameraHasTransform = hasCameraTransform
         isFrontCamera = frontCamera
+        mildVideoStabilizer.updateCameraContext(frontCamera = frontCamera, zoomRatio = activeZoomRatioForEis)
+        requestRender()
+    }
+
+    @Volatile private var activeZoomRatioForEis = 1.0f
+
+    /**
+     * Enables or disables gentle gyroscope-assisted GPU micro-EIS for Video mode.
+     * Smoothly ramps the minimal 8% overscan margin in/out over ~220ms with zero visual jump.
+     */
+    fun setMildVideoStabilizationEnabled(enabled: Boolean) {
+        if (videoEisEnabled == enabled) return
+        videoEisEnabled = enabled
+        mildVideoStabilizer.setVideoStabilizationActive(enabled)
         requestRender()
     }
 
@@ -360,6 +382,8 @@ class FilmGlEngine(
     }
 
     fun updateZoomSmooth(zoomRatio: Float) {
+        activeZoomRatioForEis = zoomRatio.coerceAtLeast(0.5f)
+        mildVideoStabilizer.updateCameraContext(frontCamera = isFrontCamera, zoomRatio = activeZoomRatioForEis)
         // Silky edge-preserving bilateral smooth scales cleanly from 0.18 at 1x up to 0.72 at 3x+
         zoomSmoothFactor = (0.18f + (zoomRatio - 1f).coerceAtLeast(0f) * 0.24f).coerceIn(0.18f, 0.74f)
         requestRender()
@@ -510,7 +534,9 @@ class FilmGlEngine(
         val hasNewCameraFrame = frameAvailable.compareAndSet(true, false)
         val hasDirtyControl = dirtyStateRequested.compareAndSet(true, false)
         val hasPendingUploads = pendingLutUpload != null || clearLutFlag || pendingCustomPhoto != null || clearCustomPhotoFlag
-        val hasActiveAnim = wipeStartTimeMs > 0L || invertFlashStartMs > 0L
+        val targetEisBlend = if (videoEisEnabled) 1f else 0f
+        val hasEisTransition = kotlin.math.abs(videoEisBlend - targetEisBlend) > 0.005f
+        val hasActiveAnim = wipeStartTimeMs > 0L || invertFlashStartMs > 0L || hasEisTransition
         if (!hasNewCameraFrame && !hasDirtyControl && !hasPendingUploads && !hasActiveAnim) {
             return
         }
@@ -604,19 +630,41 @@ class FilmGlEngine(
             zoomSmoothFactor = zoomSmoothFactor
         )
 
+        // Smoothly ramp mild video EIS overscan/compensation over ~220ms when toggling Photo <-> Video
+        val eisDtMs = if (lastEisStepMs == 0L) 16L else (nowMs - lastEisStepMs).coerceIn(1L, 64L)
+        lastEisStepMs = nowMs
+        val blendStep = eisDtMs / 220f
+        videoEisBlend = if (videoEisBlend < targetEisBlend) {
+            (videoEisBlend + blendStep).coerceAtMost(targetEisBlend)
+        } else {
+            (videoEisBlend - blendStep).coerceAtLeast(targetEisBlend)
+        }
+        val activeEisTransform = if (videoEisBlend > 0.001f && useLiveCamera && !hasCustomPhoto) {
+            val raw = mildVideoStabilizer.currentTransform()
+            val eased = videoEisBlend * videoEisBlend * (3f - 2f * videoEisBlend)
+            VideoStabilizationTransform(
+                uvShiftX = raw.uvShiftX * eased,
+                uvShiftY = raw.uvShiftY * eased,
+                rollDegrees = raw.rollDegrees * eased,
+                overscanZoom = 1f + (raw.overscanZoom - 1f) * eased
+            )
+        } else {
+            VideoStabilizationTransform()
+        }
+
         // Pass 1: Render live viewfinder to TextureView window surface
         if (hasPreviewTarget && EGL14.eglMakeCurrent(eglDisplay, windowSurface, windowSurface, eglContext)) {
             GLES30.glViewport(0, 0, viewWidth, viewHeight)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-            renderActiveSceneLocked(viewWidth, viewHeight, state)
+            renderActiveSceneLocked(viewWidth, viewHeight, state, activeEisTransform)
             EGL14.eglSwapBuffers(eglDisplay, windowSurface)
         }
 
-        // Pass 2: Render identical graded frame to hardware MediaCodec 60fps video encoder surface
+        // Pass 2: Render identical graded + mildly stabilized frame to hardware MediaCodec 60fps video encoder surface
         if (hasVideoTarget && EGL14.eglMakeCurrent(eglDisplay, encoderSurface, encoderSurface, eglContext)) {
             GLES30.glViewport(0, 0, videoWidth, videoHeight)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-            renderActiveSceneLocked(videoWidth, videoHeight, state)
+            renderActiveSceneLocked(videoWidth, videoHeight, state, activeEisTransform)
             val rawPtsNs = if (useLiveCamera && !hasCustomPhoto && lastCameraTimestampNs > 0L) {
                 if (firstCameraFrameTimestampNs < 0L) {
                     firstCameraFrameTimestampNs = lastCameraTimestampNs
@@ -636,12 +684,18 @@ class FilmGlEngine(
             }
         }
 
-        if (wipeProgress < 1f || invertFlash > 0f) {
+        val stillRampingEis = kotlin.math.abs(videoEisBlend - targetEisBlend) > 0.005f
+        if (wipeProgress < 1f || invertFlash > 0f || stillRampingEis) {
             renderHandler.postDelayed({ requestRender() }, 16L)
         }
     }
 
-    private fun renderActiveSceneLocked(targetW: Int, targetH: Int, state: RenderGradingState) {
+    private fun renderActiveSceneLocked(
+        targetW: Int,
+        targetH: Int,
+        state: RenderGradingState,
+        eisTransform: VideoStabilizationTransform
+    ) {
         when {
             hasCustomPhoto && customPhotoTextureId != 0 -> {
                 buildCorrectionMatrix(
@@ -678,7 +732,8 @@ class FilmGlEngine(
                     viewH = targetH,
                     glRotationDegrees = glRotationDegrees,
                     isBufferSwappedOnScreen = isSwapped,
-                    mirrorHorizontal = mirrorHorizontal
+                    mirrorHorizontal = mirrorHorizontal,
+                    eisTransform = eisTransform
                 )
                 oesProgram?.draw(
                     inputTextureId = oesTextureId,
@@ -714,11 +769,11 @@ class FilmGlEngine(
     }
 
     /**
-     * Exact Cover-Crop + Rotation + Front-Mirror 4x4 matrix:
+     * Exact Cover-Crop + Rotation + Front-Mirror + Mild Video EIS 4x4 matrix:
      * 1. Compute effective upright buffer dimensions on screen (swap W/H if net sensor-to-display rotation is 90°/270°).
      * 2. Compute screen-space UV scaleX / scaleY to center-crop without any aspect distortion.
      * 3. Multiply in exact OpenGL order:
-     *    T(+0.5, +0.5) * R(glRotationDegrees) * S(scaleX, scaleY) * T(-0.5, -0.5)
+     *    T(+0.5, +0.5) * R(glRotationDegrees) * S(scaleX, scaleY) * [EIS: T(shift) * R(roll) * S(1/zoom)] * T(-0.5, -0.5)
      */
     private fun buildCorrectionMatrix(
         outMatrix: FloatArray,
@@ -728,7 +783,8 @@ class FilmGlEngine(
         viewH: Int,
         glRotationDegrees: Int,
         isBufferSwappedOnScreen: Boolean,
-        mirrorHorizontal: Boolean
+        mirrorHorizontal: Boolean,
+        eisTransform: VideoStabilizationTransform = VideoStabilizationTransform()
     ) {
         val safeViewW = viewW.coerceAtLeast(1).toFloat()
         val safeViewH = viewH.coerceAtLeast(1).toFloat()
@@ -757,6 +813,14 @@ class FilmGlEngine(
         Matrix.translateM(outMatrix, 0, 0.5f, 0.5f, 0f)
         Matrix.rotateM(outMatrix, 0, glRotationDegrees.toFloat(), 0f, 0f, 1f)
         Matrix.scaleM(outMatrix, 0, scaleX, scaleY, 1f)
+        if (eisTransform.overscanZoom > 1.0001f) {
+            Matrix.translateM(outMatrix, 0, eisTransform.uvShiftX, eisTransform.uvShiftY, 0f)
+            if (kotlin.math.abs(eisTransform.rollDegrees) > 0.001f) {
+                Matrix.rotateM(outMatrix, 0, eisTransform.rollDegrees, 0f, 0f, 1f)
+            }
+            val invEisZoom = 1f / eisTransform.overscanZoom
+            Matrix.scaleM(outMatrix, 0, invEisZoom, invEisZoom, 1f)
+        }
         Matrix.translateM(outMatrix, 0, -0.5f, -0.5f, 0f)
     }
 
@@ -830,6 +894,7 @@ class FilmGlEngine(
     fun release() {
         if (!released.compareAndSet(false, true)) return
         recordingActive.set(false)
+        mildVideoStabilizer.release()
         renderHandler.post {
             destroyEncoderSurfaceLocked()
             destroyWindowSurfaceLocked()
