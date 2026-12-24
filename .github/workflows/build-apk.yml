@@ -1,0 +1,75 @@
+name: Build FilmSim Studio APK
+
+on:
+  push:
+    branches: [ "main" ]
+    paths-ignore:
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cài đặt Android SDK 37
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Chuẩn bị khóa ký APK (Keystore)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+          else
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass filmsim2026 \
+              -keypass filmsim2026 \
+              -dname "CN=FilmSim Studio, OU=Mobile, O=FilmSim Studio, L=Bac Ninh, ST=Bac Ninh, C=VN"
+          fi
+
+      - name: Biên dịch file APK Release
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'filmsim2026' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'filmsim2026' }}
+        run: |
+          sed -i '/foojay-resolver-convention/d' settings.gradle.kts
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk FilmSim-Studio-latest.apk
+
+      - name: Lưu file APK trong Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FilmSim-Studio-APK
+          path: FilmSim-Studio-latest.apk
+          retention-days: 30
+
+      - name: Ghim file APK lên trang Releases (Latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: FilmSim Studio APK (Bản mới nhất)
+          body: File cài đặt APK mới nhất được tự động biên dịch từ nhánh `main`.
+          files: FilmSim-Studio-latest.apk
+          make_latest: true
