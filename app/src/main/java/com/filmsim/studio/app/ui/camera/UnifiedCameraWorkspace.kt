@@ -351,7 +351,12 @@ fun UnifiedCameraWorkspace(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val telemetryText = if (state.mediaCaptureType == MediaCaptureType.VIDEO) {
-                            "1080p • ${state.negotiatedFps}fps • EIS"
+                            val eisBadge = state.settings.videoStabilizationMode.hudBadge
+                            if (eisBadge.isNotEmpty()) {
+                                "1080p • ${state.negotiatedFps}fps • $eisBadge"
+                            } else {
+                                "1080p • ${state.negotiatedFps}fps"
+                            }
                         } else {
                             "${state.telemetry.shutterFormatted} • ${state.telemetry.apertureFormatted} • ISO ${state.telemetry.iso}"
                         }

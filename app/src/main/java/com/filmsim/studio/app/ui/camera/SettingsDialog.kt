@@ -39,6 +39,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.filmsim.studio.app.data.CameraMode
 import com.filmsim.studio.app.data.ShutterSoundMode
+import com.filmsim.studio.app.data.VideoStabilizationMode
 import com.filmsim.studio.app.data.WatermarkStyle
 import com.filmsim.studio.app.i18n.AppLanguage
 import com.filmsim.studio.app.i18n.LocalAppStrings
@@ -62,12 +65,15 @@ import com.filmsim.studio.app.ui.components.NikonZColors
 import com.filmsim.studio.app.ui.theme.FilmColors
 import com.filmsim.studio.app.ui.theme.OledMonoStyle
 import com.filmsim.studio.app.ui.theme.SpaceGroteskFontFamily
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsModalOverlay(
     state: FilmSimUiState,
     onSetJpegQuality: (Int) -> Unit,
+    onSelectVideoStabilizationMode: (VideoStabilizationMode) -> Unit,
+    onGyroTimestampOffsetChange: (Int) -> Unit,
     onSelectShutterSoundMode: (ShutterSoundMode) -> Unit,
     onImportCustomShutterAudio: () -> Unit,
     onToggleQuartzDate: () -> Unit,
@@ -396,6 +402,115 @@ fun SettingsModalOverlay(
                                 )
                             }
                         }
+                    }
+                }
+
+                HorizontalDivider(color = FilmColors.GlassBorder)
+
+                // 3b. Real-Time Gyro-EIS Video Stabilization (Tắt / Chuẩn / Siêu chống rung) + Gyro Sync (-40ms..+40ms)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = strings.videoStabilizationLabel,
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = FilmColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val stabOptions = listOf(
+                        VideoStabilizationMode.OFF to strings.videoStabOff,
+                        VideoStabilizationMode.STANDARD to strings.videoStabStandard,
+                        VideoStabilizationMode.SUPER_STEADY to strings.videoStabSuperSteady
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        stabOptions.forEach { (mode, label) ->
+                            val selected = state.settings.videoStabilizationMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_video_stab_${mode.name.lowercase()}")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) NikonZColors.YellowPrimary else Color(0xFF1F1D26))
+                                    .border(
+                                        1.dp,
+                                        if (selected) NikonZColors.YellowPrimary else FilmColors.GlassBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onSelectVideoStabilizationMode(mode) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color(0xFF0E0F14) else Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.settings.videoStabilizationMode != VideoStabilizationMode.OFF) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val offsetMs = state.settings.gyroTimestampOffsetMs
+                        val formattedOffset = if (offsetMs > 0) "+${offsetMs}ms" else "${offsetMs}ms"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.gyroSyncOffsetLabel,
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontSize = 12.sp,
+                                color = FilmColors.TextSecondary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = formattedOffset,
+                                    style = OledMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                                    color = NikonZColors.YellowPrimary,
+                                    modifier = Modifier.testTag("settings_gyro_offset_value")
+                                )
+                                if (offsetMs != 18) {
+                                    Text(
+                                        text = strings.gyroSyncResetDefault,
+                                        style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_gyro_offset_reset_btn")
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF24232E))
+                                            .border(0.8.dp, FilmColors.GlassBorder, RoundedCornerShape(8.dp))
+                                            .clickable { onGyroTimestampOffsetChange(18) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Slider(
+                            value = offsetMs.toFloat(),
+                            onValueChange = { onGyroTimestampOffsetChange(it.roundToInt()) },
+                            valueRange = -40f..40f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = NikonZColors.YellowPrimary,
+                                activeTrackColor = NikonZColors.YellowPrimary,
+                                inactiveTrackColor = Color(0xFF2D2B38)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_gyro_offset_slider")
+                        )
                     }
                 }
 

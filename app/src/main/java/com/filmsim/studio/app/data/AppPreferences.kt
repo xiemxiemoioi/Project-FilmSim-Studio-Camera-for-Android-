@@ -57,6 +57,8 @@ class AppPreferences(private val context: Context) {
         val SHUTTER_SOUND_MODE = stringPreferencesKey("shutter_sound_mode")
         val CUSTOM_SHUTTER_AUDIO_PATH = stringPreferencesKey("custom_shutter_audio_path")
         val CUSTOM_SHUTTER_AUDIO_NAME = stringPreferencesKey("custom_shutter_audio_name")
+        val VIDEO_STABILIZATION_MODE = stringPreferencesKey("video_stabilization_mode")
+        val GYRO_TIMESTAMP_OFFSET_MS = intPreferencesKey("gyro_timestamp_offset_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.filmSimDataStore.data.map { prefs ->
@@ -117,7 +119,11 @@ class AppPreferences(private val context: Context) {
                 ?.let { runCatching { ShutterSoundMode.valueOf(it) }.getOrNull() }
                 ?: if (prefs[Keys.SHUTTER_SOUND_ENABLED] == false) ShutterSoundMode.OFF else ShutterSoundMode.NIKON_MECHANICAL,
             customShutterAudioPath = prefs[Keys.CUSTOM_SHUTTER_AUDIO_PATH] ?: "",
-            customShutterAudioName = prefs[Keys.CUSTOM_SHUTTER_AUDIO_NAME] ?: ""
+            customShutterAudioName = prefs[Keys.CUSTOM_SHUTTER_AUDIO_NAME] ?: "",
+            videoStabilizationMode = prefs[Keys.VIDEO_STABILIZATION_MODE]
+                ?.let { runCatching { VideoStabilizationMode.valueOf(it) }.getOrNull() }
+                ?: VideoStabilizationMode.STANDARD,
+            gyroTimestampOffsetMs = (prefs[Keys.GYRO_TIMESTAMP_OFFSET_MS] ?: 18).coerceIn(-40, 40)
         )
     }
 
@@ -294,7 +300,17 @@ class AppPreferences(private val context: Context) {
             it[Keys.WB_KELVIN] = 5500
             it[Keys.SHUTTER_SOUND_ENABLED] = true
             it[Keys.SHUTTER_SOUND_MODE] = ShutterSoundMode.NIKON_MECHANICAL.name
+            it[Keys.VIDEO_STABILIZATION_MODE] = VideoStabilizationMode.STANDARD.name
+            it[Keys.GYRO_TIMESTAMP_OFFSET_MS] = 18
         }
+    }
+
+    suspend fun setVideoStabilizationMode(mode: VideoStabilizationMode) {
+        context.filmSimDataStore.edit { it[Keys.VIDEO_STABILIZATION_MODE] = mode.name }
+    }
+
+    suspend fun setGyroTimestampOffsetMs(offsetMs: Int) {
+        context.filmSimDataStore.edit { it[Keys.GYRO_TIMESTAMP_OFFSET_MS] = offsetMs.coerceIn(-40, 40) }
     }
 
     suspend fun setWbKelvin(enabled: Boolean, kelvin: Int) {

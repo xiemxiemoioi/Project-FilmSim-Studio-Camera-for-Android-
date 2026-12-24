@@ -194,6 +194,12 @@ data class AppStrings(
     val importShutterAudioLabel: String = "+ Nạp âm thanh (.wav / .mp3)",
     val shutterAudioImportedNotice: String = "Đã nạp âm màn trập",
     val shutterAudioImportFailedNotice: String = "Không thể nạp file âm thanh",
+    val videoStabilizationLabel: String = "Chống rung Video (Gyro-EIS)",
+    val videoStabOff: String = "Tắt",
+    val videoStabStandard: String = "Chuẩn",
+    val videoStabSuperSteady: String = "Siêu chống rung",
+    val gyroSyncOffsetLabel: String = "Đồng bộ Gyro",
+    val gyroSyncResetDefault: String = "Mặc định +18ms",
     val filmDescriptions: Map<String, String>
 )
 
@@ -364,6 +370,12 @@ object LocalizationManager {
         importShutterAudioLabel = "+ Nạp âm thanh (.wav / .mp3)",
         shutterAudioImportedNotice = "Đã nạp âm màn trập",
         shutterAudioImportFailedNotice = "Không thể nạp file âm thanh",
+        videoStabilizationLabel = "Chống rung Video (Gyro-EIS)",
+        videoStabOff = "Tắt",
+        videoStabStandard = "Chuẩn",
+        videoStabSuperSteady = "Siêu chống rung",
+        gyroSyncOffsetLabel = "Đồng bộ Gyro",
+        gyroSyncResetDefault = "Mặc định +18ms",
         filmDescriptions = mapOf(
             "provia" to "Trung thực cân bằng, chuyển sắc tự nhiên mọi khung cảnh.",
             "velvia" to "Đậm đà phong cảnh, tăng chiều sâu xanh lá và bầu trời.",
@@ -540,6 +552,12 @@ object LocalizationManager {
         importShutterAudioLabel = "+ Import Audio (.wav / .mp3)",
         shutterAudioImportedNotice = "Custom shutter audio loaded",
         shutterAudioImportFailedNotice = "Failed to import audio file",
+        videoStabilizationLabel = "Video Stabilization (Gyro-EIS)",
+        videoStabOff = "Off",
+        videoStabStandard = "Standard",
+        videoStabSuperSteady = "Super Steady",
+        gyroSyncOffsetLabel = "Gyro Sync Offset",
+        gyroSyncResetDefault = "Default +18ms",
         filmDescriptions = mapOf(
             "provia" to "Balanced faithful colors with natural tonal gradation.",
             "velvia" to "Vivid landscape richness with deep greens and blues.",

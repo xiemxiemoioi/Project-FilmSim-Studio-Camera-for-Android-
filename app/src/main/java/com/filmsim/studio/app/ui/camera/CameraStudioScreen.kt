@@ -127,12 +127,19 @@ fun CameraStudioScreen(
     DisposableEffect(lifecycleOwner) {
         viewModel.attachCameraLifecycle(lifecycleOwner)
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.stopRecordingIfActive()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setCameraLifecycleResumed(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.setCameraLifecycleResumed(false)
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.setCameraLifecycleResumed(false)
+                    viewModel.stopRecordingIfActive()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            viewModel.setCameraLifecycleResumed(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -348,6 +355,8 @@ fun CameraStudioScreen(
             SettingsModalOverlay(
                 state = state,
                 onSetJpegQuality = viewModel::setJpegQuality,
+                onSelectVideoStabilizationMode = viewModel::setVideoStabilizationMode,
+                onGyroTimestampOffsetChange = viewModel::setGyroTimestampOffsetMs,
                 onSelectShutterSoundMode = viewModel::setShutterSoundMode,
                 onImportCustomShutterAudio = {
                     customShutterAudioLauncher.launch(

@@ -332,11 +332,11 @@ class CameraXController(private val context: Context) {
             CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
         )
         val preVideoStabModes = preChars?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
-        val prePreferredEis = choosePreferredVideoStabilizationMode(preVideoStabModes, videoModeActive)
-        if (prePreferredEis != null) {
+        if (preVideoStabModes?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true) {
+            // Explicitly force HAL EIS OFF so our Real-Time OpenGL Gyro-EIS receives clean unwarped frames
             previewExtender.setCaptureRequestOption(
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                prePreferredEis
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             )
         }
         previewExtender.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
@@ -549,14 +549,18 @@ class CameraXController(private val context: Context) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, targetAfMode)
             }
 
-            // Hardware Preview/Video EIS in Video mode (prefers PREVIEW_STABILIZATION on API 33+
-            // so the GL SurfaceTexture preview & MediaCodec encoder stream receive hardware EIS!)
+            // Explicitly keep Camera2 HAL Video EIS OFF so OpenGL ES 3.0 Gyro-EIS handles stabilization cleanly
+            // without HAL cropping conflicts or double-compensation at 1080p 60fps.
             val videoStabModes = chars?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
-            val preferredEis = choosePreferredVideoStabilizationMode(videoStabModes, videoModeActive)
-            if (preferredEis != null) {
+            val hardwareEisMode = if (videoStabModes?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true) {
+                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            } else {
+                null
+            }
+            if (hardwareEisMode != null) {
                 opts.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                    preferredEis
+                    hardwareEisMode
                 )
             }
 
@@ -572,7 +576,7 @@ class CameraXController(private val context: Context) {
             Log.d(
                 TAG,
                 "Camera2 configured id=$cameraId uw=$isActiveLensUltraWide af=$activeLensSupportsAf " +
-                    "video=$videoModeActive eisMode=$preferredEis fps=$bestFpsRange"
+                    "video=$videoModeActive halEis=$hardwareEisMode fps=$bestFpsRange"
             )
         }.onFailure { err ->
             Log.w(TAG, "Dynamic Camera2 quality/FPS options partially unsupported: ${err.message}")
@@ -940,30 +944,6 @@ class CameraXController(private val context: Context) {
         imageCapture = null
         cameraExecutor.shutdown()
         captureCallbackExecutor.shutdown()
-    }
-
-    private fun choosePreferredVideoStabilizationMode(
-        availableModes: IntArray?,
-        isVideoMode: Boolean
-    ): Int? {
-        if (availableModes == null || availableModes.isEmpty()) return null
-        if (!isVideoMode) {
-            return if (availableModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)) {
-                CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-            } else {
-                null
-            }
-        }
-        // Prefer API 33+ PREVIEW_STABILIZATION (2) because our GL video recorder reads the Preview SurfaceTexture
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-            availableModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION)
-        ) {
-            return CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
-        }
-        if (availableModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
-            return CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
-        }
-        return null
     }
 
     private fun mapFlashMode(mode: FlashMode): Int = when (mode) {

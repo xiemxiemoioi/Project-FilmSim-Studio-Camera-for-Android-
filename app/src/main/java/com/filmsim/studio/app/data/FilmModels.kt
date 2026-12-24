@@ -58,6 +58,12 @@ enum class ShutterSoundMode {
     CUSTOM
 }
 
+enum class VideoStabilizationMode(val cropScale: Float, val hudBadge: String) {
+    OFF(1.0f, ""),
+    STANDARD(1.16f, "EIS"),
+    SUPER_STEADY(1.28f, "EIS+")
+}
+
 enum class ColorAdjustParam {
     KELVIN,
     CONTRAST,
@@ -305,5 +311,7 @@ data class AppSettings(
     val wbKelvin: Int = 5500,
     val shutterSoundMode: ShutterSoundMode = ShutterSoundMode.NIKON_MECHANICAL,
     val customShutterAudioPath: String = "",
-    val customShutterAudioName: String = ""
+    val customShutterAudioName: String = "",
+    val videoStabilizationMode: VideoStabilizationMode = VideoStabilizationMode.STANDARD,
+    val gyroTimestampOffsetMs: Int = 18
 )

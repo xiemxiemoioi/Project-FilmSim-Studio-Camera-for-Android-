@@ -49,6 +49,7 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
     // Uniform locations
     private var uStMatrixLoc = -1
     private var uCorrectionMatrixLoc = -1
+    private var uStabMatrixLoc = -1
     private var uInputTexLoc = -1
     private var uLutTexLoc = -1
     private var uEvLoc = -1
@@ -119,6 +120,7 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
     private fun queryLocations() {
         uStMatrixLoc = GLES30.glGetUniformLocation(programId, "uStMatrix")
         uCorrectionMatrixLoc = GLES30.glGetUniformLocation(programId, "uCorrectionMatrix")
+        uStabMatrixLoc = GLES30.glGetUniformLocation(programId, "uStabMatrix")
         uInputTexLoc = GLES30.glGetUniformLocation(programId, "uInputTex")
         uLutTexLoc = GLES30.glGetUniformLocation(programId, "uLutTex")
         uEvLoc = GLES30.glGetUniformLocation(programId, "uEv")
@@ -160,13 +162,15 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
         lutTextureId: Int,
         stMatrix: FloatArray,
         correctionMatrix: FloatArray,
-        state: RenderGradingState
+        state: RenderGradingState,
+        stabMatrix: FloatArray = IDENTITY_MAT3
     ) {
         if (programId == 0) return
 
         GLES30.glUseProgram(programId)
         GLES30.glUniformMatrix4fv(uStMatrixLoc, 1, false, stMatrix, 0)
         GLES30.glUniformMatrix4fv(uCorrectionMatrixLoc, 1, false, correctionMatrix, 0)
+        GLES30.glUniformMatrix3fv(uStabMatrixLoc, 1, false, stabMatrix, 0)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         val target = if (useExternalOes) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES30.GL_TEXTURE_2D
@@ -262,6 +266,12 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
     companion object {
         private const val TAG = "FilmShaderProgram"
 
+        private val IDENTITY_MAT3 = floatArrayOf(
+            1f, 0f, 0f,
+            0f, 1f, 0f,
+            0f, 0f, 1f
+        )
+
         private val QUAD_COORDS = floatArrayOf(
             // x, y, u, v
             -1f, -1f, 0f, 0f,
@@ -276,15 +286,10 @@ precision highp float;
 layout(location = 0) in vec2 aPosition;
 layout(location = 1) in vec2 aTexCoord;
 
-uniform mat4 uStMatrix;
-uniform mat4 uCorrectionMatrix;
-
-out vec2 vTexCoord;
 out vec2 vScreenUv;
 
 void main() {
     vScreenUv = aTexCoord;
-    vTexCoord = (uStMatrix * uCorrectionMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
     gl_Position = vec4(aPosition, 0.0, 1.0);
 }
 """
@@ -303,6 +308,9 @@ uniform sampler2D uInputTex;
 """
 
         private const val FRAGMENT_BODY_SRC = """
+uniform mat4 uStMatrix;
+uniform mat4 uCorrectionMatrix;
+uniform mat3 uStabMatrix;    // Real-time 3D perspective Homography (Identity in Photo / EIS Off)
 uniform sampler3D uLutTex;
 uniform float uEv;
 uniform float uTemp;
@@ -337,7 +345,6 @@ uniform vec4 uPrev4;
 uniform vec4 uPrev5;
 uniform vec4 uPrev6;
 
-in vec2 vTexCoord;
 in vec2 vScreenUv;
 
 out vec4 fragColor;
@@ -621,8 +628,13 @@ vec3 applyQuickToneAdjust(vec3 lin, vec4 adj) {
 }
 
 void main() {
+    // 0. True per-pixel 3D Perspective Homography Gyro-EIS warp (Identity in Photo / OFF)
+    vec3 stabH = uStabMatrix * vec3(vScreenUv, 1.0);
+    vec2 warpedScreenUv = clamp(stabH.xy / max(stabH.z, 1e-4), 0.0, 1.0);
+    vec2 sampledTexCoord = (uStMatrix * uCorrectionMatrix * vec4(warpedScreenUv, 0.0, 1.0)).xy;
+
     // 1. Edge-preserving bilateral smooth input sampling (zero oversharpening, silky zoom detail)
-    vec3 rawSrgb = sampleCinematicBilateralSmooth(vTexCoord, uTexelSize, uZoomSmooth);
+    vec3 rawSrgb = sampleCinematicBilateralSmooth(sampledTexCoord, uTexelSize, uZoomSmooth);
 
     // 2. sRGB -> Linear (clean untouched sensor color)
     vec3 lin = srgbToLinear(rawSrgb);

@@ -33,6 +33,7 @@ import com.filmsim.studio.app.data.MediaCaptureType
 import com.filmsim.studio.app.data.ShutterSoundMode
 import com.filmsim.studio.app.data.TelemetryState
 import com.filmsim.studio.app.data.TimerMode
+import com.filmsim.studio.app.data.VideoStabilizationMode
 import com.filmsim.studio.app.data.WatermarkStyle
 import com.filmsim.studio.app.gl.CapturePostProcessConfig
 import com.filmsim.studio.app.gl.FallbackSceneGenerator
@@ -210,6 +211,8 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
                 wbKelvinTemp = if (initialSettings.wbKelvinEnabled) initialSettings.wbKelvin.toFloat() else 5500f,
                 saturationAdjust = initialSettings.quickSaturation
             )
+            glEngine.setVideoStabilizationMode(initialSettings.videoStabilizationMode)
+            glEngine.setGyroTimestampOffsetMs(initialSettings.gyroTimestampOffsetMs)
             // Pre-synthesize procedural 4-phase mechanical shutter PCM off Main Thread (<2ms)
             nikonShutterAudio.preloadAsync(viewModelScope)
             if (initialSettings.customShutterAudioPath.isNotBlank()) {
@@ -335,15 +338,17 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             cameraController.activeZoomRatio.collect { z ->
-                val matchedMm = _uiState.value.availableLenses
-                    .minByOrNull { kotlin.math.abs(it.zoomRatio - z) }?.focalMm ?: 24
+                val matchedLens = _uiState.value.availableLenses
+                    .minByOrNull { kotlin.math.abs(it.zoomRatio - z) }
+                val matchedMm = matchedLens?.focalMm ?: 24
+                val isUw = matchedLens?.isUltraWide == true || z < 0.85f
                 _uiState.update { state ->
                     state.copy(
                         activeZoomRatio = z,
                         telemetry = state.telemetry.copy(focalLengthMm = matchedMm)
                     )
                 }
-                glEngine.updateZoomSmooth(z)
+                glEngine.updateZoomSmooth(z, isUltraWide = isUw)
             }
         }
         viewModelScope.launch {
@@ -511,8 +516,30 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         deviceTelemetry.performTickHaptic()
         val isVideo = type == MediaCaptureType.VIDEO
         cameraController.setVideoCapturePriority(isVideo)
-        glEngine.setMildVideoStabilizationEnabled(isVideo)
+        glEngine.setVideoModeActive(isVideo)
         _uiState.update { it.copy(mediaCaptureType = type) }
+    }
+
+    fun setVideoStabilizationMode(mode: VideoStabilizationMode) {
+        deviceTelemetry.performTickHaptic()
+        glEngine.setVideoStabilizationMode(mode)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(videoStabilizationMode = mode))
+        }
+        viewModelScope.launch { preferences.setVideoStabilizationMode(mode) }
+    }
+
+    fun setGyroTimestampOffsetMs(offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(-40, 40)
+        glEngine.setGyroTimestampOffsetMs(clamped)
+        _uiState.update {
+            it.copy(settings = it.settings.copy(gyroTimestampOffsetMs = clamped))
+        }
+        viewModelScope.launch { preferences.setGyroTimestampOffsetMs(clamped) }
+    }
+
+    fun setCameraLifecycleResumed(resumed: Boolean) {
+        glEngine.setLifecycleResumed(resumed)
     }
 
     fun onPrimaryShutterAction() {
@@ -1649,7 +1676,10 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             wbKelvinTemp = if (st.settings.wbKelvinEnabled) st.settings.wbKelvin.toFloat() else 5500f,
             saturationAdjust = st.settings.quickSaturation
         )
-        glEngine.updateZoomSmooth(st.activeZoomRatio)
+        val matchedLens = st.availableLenses.minByOrNull { kotlin.math.abs(it.zoomRatio - st.activeZoomRatio) }
+        glEngine.updateZoomSmooth(st.activeZoomRatio, isUltraWide = matchedLens?.isUltraWide == true || st.activeZoomRatio < 0.85f)
+        glEngine.setVideoStabilizationMode(st.settings.videoStabilizationMode)
+        glEngine.setGyroTimestampOffsetMs(st.settings.gyroTimestampOffsetMs)
     }
 
     private fun showBanner(message: String) {
