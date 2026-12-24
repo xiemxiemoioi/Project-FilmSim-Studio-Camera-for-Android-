@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">FilmSim Studio</string>
+    <string name="camera_permission_rationale">FilmSim Studio requires camera access to render live OpenGL film simulations and capture full-resolution photos.</string>
+    <string name="cd_shutter_button">Shutter button</string>
+    <string name="cd_switch_camera">Switch front or back camera</string>
+    <string name="cd_flash_mode">Toggle flash mode</string>
+    <string name="cd_gallery_button">Open captured photo gallery</string>
+    <string name="cd_add_lut">Import 3D LUT .cube file</string>
+    <string name="cd_film_preview">Live film simulation viewfinder</string>
+    <string name="widget_quick_launch_label">FilmSim Quick Launch (4×1)</string>
+    <string name="widget_quick_launch_desc">Launch directly into XPAN, X100VI, X HALF, or FAST capture mode.</string>
+    <string name="widget_film_strip_label">FilmSim Film Strip (4×2)</string>
+    <string name="widget_film_strip_desc">Shows your latest film simulation photo and EXIF data on the home screen.</string>
+    <string name="widget_quick_shutter_label">FilmSim Quick Shutter (2×2)</string>
+    <string name="widget_quick_shutter_desc">Large classic shutter trigger that opens FilmSim Studio ready to shoot.</string>
+</resources>

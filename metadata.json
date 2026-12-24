@@ -1,0 +1,6 @@
+{
+  "name": "FilmSim Studio",
+  "description": "Analog film simulation camera with real-time OpenGL ES 3.0 shaders, 3D .cube LUT engine, 4 classic camera modes, and 12 languages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

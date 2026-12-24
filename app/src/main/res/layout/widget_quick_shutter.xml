@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_shutter_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_widget_card"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <TextView
+        android:id="@+id/widget_shutter_button"
+        android:layout_width="78dp"
+        android:layout_height="78dp"
+        android:background="@drawable/bg_widget_shutter_ring"
+        android:fontFamily="monospace"
+        android:gravity="center"
+        android:text="REC"
+        android:textColor="#FFFFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:fontFamily="monospace"
+        android:letterSpacing="0.12"
+        android:text="FILMSIM"
+        android:textColor="#FFE0DCE8"
+        android:textSize="9.5sp"
+        android:textStyle="bold" />
+</LinearLayout>
