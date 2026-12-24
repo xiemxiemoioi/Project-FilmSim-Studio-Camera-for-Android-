@@ -16,8 +16,8 @@ android {
     applicationId = "com.filmsim.studio.app"
     minSdk = 26
     targetSdk = 37
-    versionCode = 15
-    versionName = "15.0"
+    versionCode = 16
+    versionName = "16.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -112,7 +112,7 @@ dependencies {
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
-  implementation(libs.mlkit.pose.detection)
+  // implementation(libs.mlkit.pose.detection)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

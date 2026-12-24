@@ -11,12 +11,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,7 +43,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FlashAuto
@@ -83,6 +84,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,7 +107,6 @@ import com.filmsim.studio.app.i18n.LocalAppStrings
 import com.filmsim.studio.app.ui.components.CleanProShutterButton
 import com.filmsim.studio.app.ui.components.NikonZColors
 import com.filmsim.studio.app.ui.components.PhotoVideoSwitchPill
-import com.filmsim.studio.app.ui.components.Pose3DOverlay
 import com.filmsim.studio.app.ui.components.VideoRecordingHudPill
 import com.filmsim.studio.app.ui.components.ViewfinderReticleOverlay
 import com.filmsim.studio.app.ui.theme.FilmColors
@@ -116,6 +117,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Pro Rangefinder / Cinema Deck Landscape Camera Workspace.
@@ -138,7 +140,6 @@ fun UnifiedCameraWorkspace(
     onCycleFlash: () -> Unit,
     onCycleGrid: () -> Unit,
     onCycleTimer: () -> Unit,
-    onTogglePoseSkeleton: () -> Unit,
     onCycleShutterSound: () -> Unit,
     onOpenSettings: () -> Unit,
     onStepPreset: (Int) -> Unit,
@@ -249,13 +250,10 @@ fun UnifiedCameraWorkspace(
             TapFocusReticleWithEvOverlay(
                 focusState = state.focusTapState,
                 evOffset = state.settings.evOffset,
+                hardwareEvRange = state.hardwareEvRange,
                 onEvChange = onEvChange,
                 onDragStateChange = { dragging -> isDraggingFocusEv = dragging }
             )
-
-            if (state.settings.poseSkeletonOverlayEnabled) {
-                Pose3DOverlay(pose = state.pose3D)
-            }
 
             if (state.timerCountdownSec > 0) {
                 Box(
@@ -322,13 +320,12 @@ fun UnifiedCameraWorkspace(
                 .safeDrawingPadding()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // A. LEFT THUMB QUICK-SHORTCUT DOCK (Flash, Grid, Timer, 3D Skeleton, Settings)
+            // A. LEFT THUMB QUICK-SHORTCUT DOCK (Flash, Grid, Timer, Settings)
             LeftQuickShortcutRail(
                 state = state,
                 onCycleFlash = onCycleFlash,
                 onCycleGrid = onCycleGrid,
                 onCycleTimer = onCycleTimer,
-                onTogglePoseSkeleton = onTogglePoseSkeleton,
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier.align(Alignment.CenterStart)
             )
@@ -362,10 +359,11 @@ fun UnifiedCameraWorkspace(
                 exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { it / 2 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 62.dp, end = 122.dp, bottom = 54.dp)
+                    .padding(start = 62.dp, end = 152.dp, bottom = 54.dp)
             ) {
                 QuickInlineEvBar(
                     evOffset = state.settings.evOffset,
+                    hardwareEvRange = state.hardwareEvRange,
                     onEvChange = onEvChange,
                     onReset = { onEvChange(0f) }
                 )
@@ -394,7 +392,25 @@ fun UnifiedCameraWorkspace(
                 )
             }
 
-            // E. RIGHT THUMB GRIP COLUMN (108dp): Ảnh|Video, 46dp LUT, 70dp Shutter, 44x44dp Gallery + Flip
+            // E. QUICK VERTICAL CAMERA-METER EV SLIDER (~16dp left of centered 70dp shutter, hides smoothly when LUT sheet opens)
+            AnimatedVisibility(
+                visible = !state.isLutDrawerOpen,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    // Right column is 108dp wide; centered 70dp shutter's left edge sits at 89dp from right edge -> 105dp = exact 16dp gap
+                    .padding(end = 105.dp)
+            ) {
+                ShutterSideVerticalEvSlider(
+                    evOffset = state.settings.evOffset,
+                    evRange = state.hardwareEvRange,
+                    evStep = state.hardwareEvStep,
+                    onEvChange = onEvChange
+                )
+            }
+
+            // F. RIGHT THUMB GRIP COLUMN (108dp): Ảnh|Video, 46dp LUT, 70dp Shutter, 44x44dp Gallery + Flip
             FloatingRightGlassControls(
                 state = state,
                 onSelectMediaType = onSelectMediaType,
@@ -410,7 +426,7 @@ fun UnifiedCameraWorkspace(
 
 /**
  * Ergonomic Left-Edge Vertical Frosted Capsule Dock (48dp wide).
- * Gives instant 1-tap access to Flash, Grid, Timer, 3D Skeleton, and Settings under the left thumb.
+ * Gives instant 1-tap access to Flash, Grid, Timer, and Settings under the left thumb.
  */
 @Composable
 private fun LeftQuickShortcutRail(
@@ -418,7 +434,6 @@ private fun LeftQuickShortcutRail(
     onCycleFlash: () -> Unit,
     onCycleGrid: () -> Unit,
     onCycleTimer: () -> Unit,
-    onTogglePoseSkeleton: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -480,14 +495,6 @@ private fun LeftQuickShortcutRail(
             active = state.settings.timerMode != TimerMode.OFF,
             tag = "shortcut_timer_btn",
             onClick = onCycleTimer
-        )
-        RailShortcutButton(
-            icon = Icons.Filled.AccessibilityNew,
-            badge = if (state.settings.poseSkeletonOverlayEnabled) "3D" else "",
-            contentDescription = strings.pose3dSkeletonLabel,
-            active = state.settings.poseSkeletonOverlayEnabled,
-            tag = "shortcut_pose3d_btn",
-            onClick = onTogglePoseSkeleton
         )
 
         // Subtle divider before Studio Settings gear
@@ -582,6 +589,11 @@ private fun TopCinemaDeckStrip(
     val (soundIcon, soundLabel, soundActive) = when (state.settings.shutterSoundMode) {
         ShutterSoundMode.NIKON_MECHANICAL -> Triple(Icons.Filled.VolumeUp, strings.shutterNikonMech, true)
         ShutterSoundMode.SOFT -> Triple(Icons.Filled.VolumeDown, strings.shutterSoft, true)
+        ShutterSoundMode.CUSTOM -> Triple(
+            Icons.Filled.VolumeUp,
+            state.settings.customShutterAudioName.ifBlank { strings.shutterCustomLabel }.take(12),
+            true
+        )
         ShutterSoundMode.OFF -> Triple(Icons.Filled.VolumeOff, strings.shutterMute, false)
     }
 
@@ -897,6 +909,7 @@ private fun BottomCreativeShortcutsBar(
 @Composable
 private fun QuickInlineEvBar(
     evOffset: Float,
+    hardwareEvRange: ClosedFloatingPointRange<Float>,
     onEvChange: (Float) -> Unit,
     onReset: () -> Unit
 ) {
@@ -917,9 +930,9 @@ private fun QuickInlineEvBar(
             color = NikonZColors.YellowPrimary
         )
         Slider(
-            value = evOffset.coerceIn(-3f, 3f),
+            value = evOffset.coerceIn(hardwareEvRange.start, hardwareEvRange.endInclusive),
             onValueChange = onEvChange,
-            valueRange = -3f..3f,
+            valueRange = hardwareEvRange,
             colors = SliderDefaults.colors(
                 thumbColor = NikonZColors.YellowPrimary,
                 activeTrackColor = NikonZColors.YellowPrimary,
@@ -940,6 +953,240 @@ private fun QuickInlineEvBar(
                 .clickable(onClick = onReset)
                 .padding(horizontal = 4.dp, vertical = 2.dp)
         )
+    }
+}
+
+/**
+ * Slim Vertical Camera-Meter EV Slider positioned ~16dp directly left of the centered 70dp shutter button.
+ *
+ * - Ruler height: 152dp, ergonomic touch zone: 38dp wide, centered strictly on the shutter's horizontal axis.
+ * - Draws precision 1/3 EV minor ticks, 1.0 EV major ticks, and a prominent `0.0` center reference mark.
+ * - Displays compact value readout (`+0.7`, `-1.0`, `0.0`) when dragging or whenever EV != 0.
+ * - Snaps smoothly to 1/3 EV notches (using active lens `evRange` & `evStep`), gently attracts to `0.0`
+ *   within ±0.14 EV, fires `CLOCK_TICK` haptic on every crossed 1/3 EV notch, and resets immediately to `0.0`
+ *   on double-tap.
+ */
+@Composable
+private fun ShutterSideVerticalEvSlider(
+    evOffset: Float,
+    evRange: ClosedFloatingPointRange<Float>,
+    evStep: Float,
+    onEvChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val view = LocalView.current
+    var isDragging by remember { mutableStateOf(false) }
+
+    val minEv = evRange.start.coerceAtMost(-1.0f)
+    val maxEv = evRange.endInclusive.coerceAtLeast(1.0f)
+    val span = (maxEv - minEv).coerceAtLeast(0.5f)
+    val notchStep = if (evStep in 0.1f..0.55f) evStep else (1f / 3f)
+
+    val latestEv by rememberUpdatedState(evOffset)
+    val latestMin by rememberUpdatedState(minEv)
+    val latestMax by rememberUpdatedState(maxEv)
+    val latestSpan by rememberUpdatedState(span)
+    val latestStep by rememberUpdatedState(notchStep)
+    val latestOnEvChange by rememberUpdatedState(onEvChange)
+
+    var lastNotchIndex by remember { mutableStateOf((evOffset / notchStep).roundToInt()) }
+    LaunchedEffect(evOffset, notchStep) {
+        if (!isDragging) {
+            lastNotchIndex = (evOffset / notchStep).roundToInt()
+        }
+    }
+
+    val isNonZero = abs(evOffset) > 0.05f
+    val showReadout = isDragging || isNonZero
+
+    fun applyRawEv(rawEv: Float) {
+        val clamped = rawEv.coerceIn(latestMin, latestMax)
+        // Gentle magnetic snap toward exact 0.0 within ±0.14 EV
+        val snapped = if (abs(clamped) <= 0.14f) {
+            0f
+        } else {
+            val idx = (clamped / latestStep).roundToInt()
+            (idx * latestStep).coerceIn(latestMin, latestMax)
+        }
+        val notchIdx = (snapped / latestStep).roundToInt()
+        if (notchIdx != lastNotchIndex) {
+            lastNotchIndex = notchIdx
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        latestOnEvChange(snapped)
+    }
+
+    Box(
+        modifier = modifier
+            .width(38.dp)
+            .height(152.dp)
+            .testTag("shutter_side_vertical_ev_slider"),
+        contentAlignment = Alignment.Center
+    ) {
+        // Floating compact EV readout above the ruler (offset keeps 0.0 mark locked to shutter centerline)
+        if (showReadout) {
+            val labelText = if (abs(evOffset) <= 0.05f) {
+                "0.0"
+            } else {
+                String.format(Locale.US, "%+.1f", evOffset)
+            }
+            Text(
+                text = labelText,
+                style = OledMonoStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold),
+                color = if (isNonZero) NikonZColors.YellowPrimary else Color.White,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-20).dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xC80B0D13))
+                    .border(
+                        width = 0.75.dp,
+                        color = if (isNonZero) NikonZColors.YellowPrimary.copy(alpha = 0.65f)
+                        else Color.White.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    .testTag("shutter_side_ev_readout")
+            )
+        }
+
+        // Interactive 38dp x 152dp touch zone with vertical drag, tap-to-jump, and double-tap 0.0 reset
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(19.dp))
+                .background(
+                    if (isDragging) Color(0x6E0B0D13)
+                    else Color(0x2E0B0D13)
+                )
+                .border(
+                    width = if (isDragging) 0.9.dp else 0.55.dp,
+                    color = if (isDragging) NikonZColors.YellowPrimary.copy(alpha = 0.50f)
+                    else Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(19.dp)
+                )
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { pos ->
+                            val padPx = 12.dp.toPx()
+                            val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
+                            val fracFromBottom = (1f - ((pos.y - padPx) / usableH)).coerceIn(0f, 1f)
+                            val targetEv = latestMin + fracFromBottom * latestSpan
+                            applyRawEv(targetEv)
+                        },
+                        onDoubleTap = {
+                            lastNotchIndex = 0
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            latestOnEvChange(0f)
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    var dragStartEv = 0f
+                    var cumulativeDy = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            dragStartEv = latestEv
+                            cumulativeDy = 0f
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            cumulativeDy += dragAmount
+                            val padPx = 12.dp.toPx()
+                            val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
+                            val deltaEv = (-cumulativeDy / usableH) * latestSpan
+                            applyRawEv(dragStartEv + deltaEv)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .width(26.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 12.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val cx = w * 0.5f
+
+                fun evToY(v: Float): Float {
+                    val norm = ((v - minEv) / span).coerceIn(0f, 1f)
+                    return h * (1f - norm)
+                }
+
+                val zeroY = evToY(0f)
+                val currentY = evToY(evOffset)
+
+                // Subtle center hairline rail
+                drawLine(
+                    color = Color.White.copy(alpha = 0.20f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // Camera-meter 1/3 EV ticks across active hardware range
+                val minThirds = (minEv * 3f).roundToInt()
+                val maxThirds = (maxEv * 3f).roundToInt()
+                for (tIdx in minThirds..maxThirds) {
+                    val tickEv = tIdx / 3f
+                    val y = evToY(tickEv)
+                    val isZero = tIdx == 0
+                    val isMajor = (tIdx % 3) == 0
+
+                    val halfLen = when {
+                        isZero -> 8.5.dp.toPx()
+                        isMajor -> 5.5.dp.toPx()
+                        else -> 3.0.dp.toPx()
+                    }
+                    val strokeW = when {
+                        isZero -> 1.8.dp.toPx()
+                        isMajor -> 1.15.dp.toPx()
+                        else -> 0.85.dp.toPx()
+                    }
+                    val tickColor = when {
+                        isZero -> if (!isNonZero) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.92f)
+                        isMajor -> Color.White.copy(alpha = 0.72f)
+                        else -> Color.White.copy(alpha = 0.36f)
+                    }
+
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(cx - halfLen, y),
+                        end = Offset(cx + halfLen, y),
+                        strokeWidth = strokeW
+                    )
+                }
+
+                // Active exposure offset bar between 0.0 and current EV
+                if (isNonZero) {
+                    drawLine(
+                        color = NikonZColors.YellowPrimary,
+                        start = Offset(cx, zeroY),
+                        end = Offset(cx, currentY),
+                        strokeWidth = 2.4.dp.toPx()
+                    )
+                }
+
+                // Precision camera-meter indicator dot/thumb
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.60f),
+                    radius = if (isDragging) 6.5.dp.toPx() else 5.2.dp.toPx(),
+                    center = Offset(cx, currentY)
+                )
+                drawCircle(
+                    color = if (isNonZero || isDragging) NikonZColors.YellowPrimary else Color.White,
+                    radius = if (isDragging) 4.8.dp.toPx() else 3.6.dp.toPx(),
+                    center = Offset(cx, currentY)
+                )
+            }
+        }
     }
 }
 
@@ -1000,6 +1247,7 @@ private fun UltraMinimalFocalPill(
 private fun TapFocusReticleWithEvOverlay(
     focusState: FocusTapState,
     evOffset: Float,
+    hardwareEvRange: ClosedFloatingPointRange<Float>,
     onEvChange: (Float) -> Unit,
     onDragStateChange: (Boolean) -> Unit
 ) {
@@ -1125,8 +1373,9 @@ private fun TapFocusReticleWithEvOverlay(
                         onDragCancel = { latestOnDragStateChange(false) }
                     ) { change, dragAmount ->
                         change.consume()
-                        val deltaEv = (-dragAmount.y / 110f) * 3.0f
-                        val next = (latestEv + deltaEv).coerceIn(-3.0f, 3.0f)
+                        val spanEv = (hardwareEvRange.endInclusive - hardwareEvRange.start).coerceAtLeast(1f)
+                        val deltaEv = (-dragAmount.y / 110f) * (spanEv * 0.5f)
+                        val next = (latestEv + deltaEv).coerceIn(hardwareEvRange.start, hardwareEvRange.endInclusive)
                         latestOnEvChange(next)
                     }
                 },
@@ -1143,7 +1392,8 @@ private fun TapFocusReticleWithEvOverlay(
                     val trackX = size.width / 2f
                     val topY = 8.dp.toPx()
                     val bottomY = size.height - 8.dp.toPx()
-                    val norm = ((evOffset.coerceIn(-3f, 3f) + 3f) / 6f).coerceIn(0f, 1f)
+                    val spanEv = (hardwareEvRange.endInclusive - hardwareEvRange.start).coerceAtLeast(0.5f)
+                    val norm = ((evOffset.coerceIn(hardwareEvRange.start, hardwareEvRange.endInclusive) - hardwareEvRange.start) / spanEv).coerceIn(0f, 1f)
                     val thumbY = bottomY - norm * (bottomY - topY)
 
                     // Subtle dark shadow + bright vertical rail

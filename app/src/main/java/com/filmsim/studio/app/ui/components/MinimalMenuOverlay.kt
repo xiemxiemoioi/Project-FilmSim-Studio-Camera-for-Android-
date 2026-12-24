@@ -23,7 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
@@ -34,8 +34,6 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -73,8 +71,8 @@ fun MinimalMenuOverlay(
     onCycleFlash: () -> Unit,
     onCycleGrid: () -> Unit,
     onCycleTimer: () -> Unit,
-    onTogglePoseSkeleton: () -> Unit,
     onSelectShutterMode: (ShutterSoundMode) -> Unit,
+    onImportCustomShutterAudio: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -262,26 +260,8 @@ fun MinimalMenuOverlay(
                 )
             }
 
-            // 3. 3D Pose Skeleton Overlay Toggle
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.05f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
-            ) {
-                MenuSwitchRow(
-                    icon = Icons.Filled.AccessibilityNew,
-                    label = strings.pose3dSkeletonLabel,
-                    checked = state.settings.poseSkeletonOverlayEnabled,
-                    tag = "menu_pose_3d_toggle",
-                    onToggle = onTogglePoseSkeleton
-                )
-            }
-
-            // 4. Procedural Mechanical Shutter Sound Mode (Nikon Cơ | Nhẹ | Tắt)
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // 3. Physical Mechanical Shutter Sound Mode (Màn trập cơ | Nhẹ | Tùy chỉnh | Tắt) + WAV/MP3 import
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = if (state.settings.shutterSoundMode == ShutterSoundMode.OFF) {
@@ -302,15 +282,23 @@ fun MinimalMenuOverlay(
                         color = FilmColors.TextSecondary
                     )
                 }
+                val hasCustom = state.settings.customShutterAudioPath.isNotBlank()
+                val modes = buildList {
+                    add(ShutterSoundMode.NIKON_MECHANICAL to strings.shutterNikonMech)
+                    add(ShutterSoundMode.SOFT to strings.shutterSoft)
+                    if (hasCustom) {
+                        add(
+                            ShutterSoundMode.CUSTOM to state.settings.customShutterAudioName
+                                .ifBlank { strings.shutterCustomLabel }
+                                .take(10)
+                        )
+                    }
+                    add(ShutterSoundMode.OFF to strings.shutterMute)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val modes = listOf(
-                        ShutterSoundMode.NIKON_MECHANICAL to strings.shutterNikonMech,
-                        ShutterSoundMode.SOFT to strings.shutterSoft,
-                        ShutterSoundMode.OFF to strings.shutterMute
-                    )
                     modes.forEach { (mode, label) ->
                         val selected = state.settings.shutterSoundMode == mode
                         Box(
@@ -329,19 +317,49 @@ fun MinimalMenuOverlay(
                                     shape = RoundedCornerShape(11.dp)
                                 )
                                 .clickable { onSelectShutterMode(mode) }
-                                .padding(vertical = 7.dp),
+                                .padding(vertical = 7.dp, horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
                                 fontFamily = SpaceGroteskFontFamily,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 color = if (selected) NikonZColors.YellowPrimary else Color.White.copy(alpha = 0.85f),
                                 maxLines = 1
                             )
                         }
                     }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("menu_import_shutter_audio_btn")
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .border(0.8.dp, NikonZColors.YellowPrimary.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                        .clickable(onClick = onImportCustomShutterAudio)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AudioFile,
+                        contentDescription = strings.importShutterAudioLabel,
+                        tint = NikonZColors.YellowPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = strings.importShutterAudioLabel,
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.5.sp,
+                        color = NikonZColors.YellowPrimary,
+                        maxLines = 1
+                    )
                 }
             }
 
@@ -428,53 +446,6 @@ private fun MenuActionTile(
             style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
             color = if (active) NikonZColors.YellowPrimary else Color.White,
             maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun MenuSwitchRow(
-    icon: ImageVector,
-    label: String,
-    checked: Boolean,
-    tag: String,
-    onToggle: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .testTag(tag)
-            .clickable(onClick = onToggle)
-            .padding(vertical = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (checked) NikonZColors.YellowPrimary else FilmColors.TextSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = label,
-                fontFamily = SpaceGroteskFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 11.5.sp,
-                color = Color.White
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = { onToggle() },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF0E0E13),
-                checkedTrackColor = NikonZColors.YellowPrimary,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.16f)
-            )
         )
     }
 }

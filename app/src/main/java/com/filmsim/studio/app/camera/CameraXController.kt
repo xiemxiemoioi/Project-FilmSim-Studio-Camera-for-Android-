@@ -28,7 +28,6 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DisplayOrientedMeteringPointFactory
 import androidx.camera.core.FocusMeteringAction
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -44,7 +43,6 @@ import com.filmsim.studio.app.data.FlashMode
 import com.filmsim.studio.app.data.FocusRingStatus
 import com.filmsim.studio.app.data.FocusTapState
 import com.filmsim.studio.app.data.LensStop
-import com.filmsim.studio.app.data.Pose3DFrame
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,7 +50,6 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 data class LiveSensorMetadata(
@@ -75,31 +72,28 @@ data class CameraFrameTransform(
 
 /**
  * Hardware-Tuned CameraX + Camera2Interop Controller (optimized for ASUS ROG Phone 5s / Snapdragon 888+):
- * - Explicit CAF defaults: CONTROL_AF_MODE_CONTINUOUS_PICTURE (Photo) & CONTROL_AF_MODE_CONTINUOUS_VIDEO (Video)
- *   for AF-capable lenses (Sony IMX686 64MP Main PDAF), with clean AE-only tap metering for Fixed Focus lenses
- *   (13MP 0.6x Ultrawide & Front Camera).
- * - Cover-crop exact Tap-to-Focus mapping + DisplayOrientedMeteringPointFactory + 4s priority lock over 3D Subject AF.
- * - True 0.6x Ultrawide unlocking via [CameraLensManager] (both system logical zoom & discrete back Camera ID,
+ * - Pure 2-stream pipeline (Preview + ImageCapture — zero ImageAnalysis / Pose CPU/GPU overhead!).
+ * - 100% independent CAF (`CONTROL_AF_MODE_CONTINUOUS_PICTURE` in Photo, `CONTROL_AF_MODE_CONTINUOUS_VIDEO` in Video)
+ *   and exact Cover-Crop Tap-to-Focus (`DisplayOrientedMeteringPointFactory`, AE-only on Fixed Focus 0.6x/Front).
+ * - True 0.6x Ultrawide unlocking via [CameraLensManager] (both logical zoom & discrete back Camera ID,
  *   automatically excluding 5MP Macro lenses).
+ * - Per-lens hardware EV exposure compensation range/step reporting (`exposureState`) for both 0.6x and 1x.
  * - Per-camera safe FPS negotiation + Video EIS (`CONTROL_VIDEO_STABILIZATION_MODE_ON`) compensating for no OIS
- *   on IMX686 + `EDGE_MODE_OFF` & `NOISE_REDUCTION_MODE_HIGH_QUALITY` for silky Quad-Bayer detail.
+ *   on IMX686 + `EDGE_MODE_OFF` & `NOISE_REDUCTION_MODE_HIGH_QUALITY`.
  */
 class CameraXController(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
     private val lensManager = CameraLensManager(context)
-    private val poseTracker = Pose3DTracker()
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
     private var previewUseCase: Preview? = null
     private var imageCapture: ImageCapture? = null
-    private var imageAnalysis: ImageAnalysis? = null
     private var activeSurface: Surface? = null
     private var currentSurfaceTexture: SurfaceTexture? = null
     private var currentLifecycleOwner: LifecycleOwner? = null
@@ -121,16 +115,10 @@ class CameraXController(private val context: Context) {
     private var currentSensorOrientation: Int = 90
     private var currentDisplayRotation: Int = readDisplayRotation()
     private var lastMetadataPushMs = 0L
-    private var lastPoseSubmitMs = 0L
-    private var lastUserTapFocusMs = 0L
-    private var lastSubjectAfMs = 0L
-    private var lastSubjectAfX = 0.5f
-    private var lastSubjectAfY = 0.5f
     private var displayListenerRegistered = false
     private val focusSequence = AtomicLong(0L)
     private val bindGeneration = AtomicLong(0L)
 
-    @Volatile private var poseTrackingActive: Boolean = false
     @Volatile private var videoModeActive: Boolean = false
     @Volatile private var rebindScheduled: Boolean = false
 
@@ -149,11 +137,15 @@ class CameraXController(private val context: Context) {
     private val _negotiatedFps = MutableStateFlow(60)
     val negotiatedFps: StateFlow<Int> = _negotiatedFps.asStateFlow()
 
-    private val _pose3D = MutableStateFlow(Pose3DFrame())
-    val pose3D: StateFlow<Pose3DFrame> = _pose3D.asStateFlow()
-
     private val _focusTapState = MutableStateFlow(FocusTapState())
     val focusTapState: StateFlow<FocusTapState> = _focusTapState.asStateFlow()
+
+    // Real per-lens hardware EV bounds & step (updated dynamically whenever switching 0.6x <-> 1x <-> Front)
+    private val _hardwareEvRange = MutableStateFlow(-3.0f..3.0f)
+    val hardwareEvRange: StateFlow<ClosedFloatingPointRange<Float>> = _hardwareEvRange.asStateFlow()
+
+    private val _hardwareEvStep = MutableStateFlow(1f / 3f)
+    val hardwareEvStep: StateFlow<Float> = _hardwareEvStep.asStateFlow()
 
     val isFrontCamera: Boolean
         get() = lensFacing == CameraSelector.LENS_FACING_FRONT
@@ -169,20 +161,8 @@ class CameraXController(private val context: Context) {
                 currentDisplayRotation = newRot
                 previewUseCase?.targetRotation = newRot
                 imageCapture?.targetRotation = newRot
-                imageAnalysis?.targetRotation = newRot
                 pushComputedRotationTransform()
             }
-        }
-    }
-
-    /**
-     * Strictly gates both 3D Pose inference AND 3D Subject-Aware AF on the user's
-     * "Khung xương 3D" toggle — preventing unnecessary PDAF/CAF interference when OFF.
-     */
-    fun setPoseTrackingEnabled(enabled: Boolean) {
-        poseTrackingActive = enabled
-        if (!enabled) {
-            _pose3D.value = Pose3DFrame(detected = false)
         }
     }
 
@@ -200,7 +180,6 @@ class CameraXController(private val context: Context) {
         currentSurfaceTexture = surfaceTexture
         registerDisplayListenerIfNeeded()
 
-        // Discover rear lenses (Main IMX686 + Discrete 0.6x Ultrawide, excluding Macro) once
         if (lensDiscovery.mainCamera == null) {
             lensDiscovery = lensManager.discoverBackCameras()
             if (activeBackCameraId == null) {
@@ -286,7 +265,6 @@ class CameraXController(private val context: Context) {
 
         val hasRequestedCamera = runCatching { provider.hasCamera(selector) }.getOrDefault(false)
         if (!hasRequestedCamera) {
-            // Safe fallback to generic lensFacing selector if discrete ID isn't exposed by CameraX
             if (targetBackId != null) {
                 Log.w(TAG, "Discrete cameraId=$targetBackId not exposed via CameraX; falling back to default back camera")
                 activeBackCameraId = lensDiscovery.mainCamera?.cameraId
@@ -303,8 +281,6 @@ class CameraXController(private val context: Context) {
 
         currentDisplayRotation = readDisplayRotation()
 
-        // Inspect target camera AF & FPS characteristics BEFORE building Preview/ImageCapture
-        // so CAF and safe FPS range are set cleanly right from the very first frame!
         val preChars = lensManager.readCharacteristics(targetBackId)
         val preSupportsAf = if (targetBackId != null) {
             lensManager.supportsAutoFocus(targetBackId)
@@ -320,7 +296,6 @@ class CameraXController(private val context: Context) {
             isUltraWide = isActiveLensUltraWide
         )
 
-        // Full HD 1920x1080 preview surface for 60fps GPU video recording & silky zoom
         val previewResSelector = ResolutionSelector.Builder()
             .setResolutionStrategy(
                 ResolutionStrategy(
@@ -346,7 +321,6 @@ class CameraXController(private val context: Context) {
         if (preFpsRanges.isNotEmpty()) {
             previewExtender.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, preTargetFps)
         }
-        // Anti-oversharpening & high-quality denoise on Preview (silky Quad-Bayer detail)
         previewExtender.setCaptureRequestOption(
             CaptureRequest.EDGE_MODE,
             CaptureRequest.EDGE_MODE_OFF
@@ -421,8 +395,6 @@ class CameraXController(private val context: Context) {
                 isFrontCamera = isFrontCamera
             )
 
-            // Create a fresh Surface wrapper bound to the SAME persistent GL SurfaceTexture;
-            // only release the old Surface wrapper when CameraX finishes with it (zero disconnect flicker!).
             val surface = Surface(st)
             val oldSurface = activeSurface
             activeSurface = surface
@@ -436,8 +408,6 @@ class CameraXController(private val context: Context) {
             }
         }
 
-        // Prioritize AF convergence (`CAPTURE_MODE_MAXIMIZE_QUALITY`) on handheld IMX686 shots
-        // unless explicit FAST burst mode is selected — prevents out-of-focus snaps!
         val cxCaptureMode = when (activeCaptureMode) {
             CaptureMode.FAST -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             CaptureMode.STANDARD, CaptureMode.HQ, CaptureMode.HQ_RAW, CaptureMode.UP ->
@@ -467,34 +437,10 @@ class CameraXController(private val context: Context) {
         val capture = captureBuilder.build()
         imageCapture = capture
 
-        // Lightweight non-blocking ImageAnalysis (runs Pose 3D only when user turns ON 3D Skeleton)
-        val analysisResSelector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(480, 360),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
-                )
-            )
-            .build()
-        val analysis = ImageAnalysis.Builder()
-            .setResolutionSelector(analysisResSelector)
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setTargetRotation(currentDisplayRotation)
-            .build()
-        analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-            handleAnalysisFrame(imageProxy)
-        }
-        imageAnalysis = analysis
-
         runCatching {
             provider.unbindAll()
-            val camera = try {
-                provider.bindToLifecycle(owner, selector, preview, capture, analysis)
-            } catch (e: Exception) {
-                // Graceful fallback if auxiliary lens (e.g., 13MP Ultrawide) restricts 3 concurrent streams
-                Log.w(TAG, "3-usecase bind restricted on cameraId=$targetBackId, binding Preview + ImageCapture: ${e.message}")
-                provider.bindToLifecycle(owner, selector, preview, capture)
-            }
+            // Lean 2-stream bind (Preview + ImageCapture only): maximum 60fps headroom & minimum battery draw!
+            val camera = provider.bindToLifecycle(owner, selector, preview, capture)
             boundCamera = camera
             inspectPhysicalLensesAndCapabilities(camera)
             _sensorMetadata.value = _sensorMetadata.value.copy(isLiveActive = true)
@@ -506,7 +452,6 @@ class CameraXController(private val context: Context) {
             _focusTapState.value = FocusTapState(status = FocusRingStatus.IDLE)
         }.onFailure { err ->
             Log.e(TAG, "Failed binding CameraX use cases (cameraId=$targetBackId): ${err.message}")
-            // Automatic safe recovery: if discrete ultrawide failed to bind, snap back to main 1x
             if (isActiveLensUltraWide && lensFacing == CameraSelector.LENS_FACING_BACK) {
                 isActiveLensUltraWide = false
                 activeBackCameraId = lensDiscovery.mainCamera?.cameraId
@@ -515,76 +460,6 @@ class CameraXController(private val context: Context) {
             } else {
                 _sensorMetadata.value = _sensorMetadata.value.copy(isLiveActive = false)
                 _frameTransform.value = _frameTransform.value.copy(isLiveActive = false)
-            }
-        }
-    }
-
-    private fun handleAnalysisFrame(imageProxy: ImageProxy) {
-        val now = System.currentTimeMillis()
-        var handedOffToPose = false
-        try {
-            // ONLY run 3D Pose detection when user explicitly enabled 3D Skeleton overlay!
-            // Zero wasted Adreno/CPU cycles and zero CAF interference when OFF.
-            if (poseTrackingActive && now - lastPoseSubmitMs >= 65L) {
-                lastPoseSubmitMs = now
-                handedOffToPose = poseTracker.processImageProxyAsync(
-                    imageProxy = imageProxy,
-                    isFrontCamera = isFrontCamera,
-                    onResult = { poseFrame ->
-                        _pose3D.value = poseFrame
-                        if (poseFrame.detected) {
-                            maybeApplySubjectAwareAeAf(poseFrame)
-                        }
-                    }
-                )
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Analysis frame skipped: ${t.message}")
-        } finally {
-            if (!handedOffToPose) {
-                runCatching { imageProxy.close() }
-            }
-        }
-    }
-
-    /**
-     * 3D Subject-Aware AF/AE (strictly gated on 3D Skeleton toggle):
-     * - Pauses for 4.0 seconds whenever the user taps to focus manually.
-     * - Rate-limited to at most once every 1.5s AND only when subject moves > 12% of frame
-     *   so PDAF motors never hunt or stall.
-     * - Automatically skipped on Fixed Focus lenses (0.6x Ultrawide / Front).
-     */
-    private fun maybeApplySubjectAwareAeAf(pose: Pose3DFrame) {
-        if (!poseTrackingActive || !activeLensSupportsAf) return
-        val now = System.currentTimeMillis()
-        if (now - lastUserTapFocusMs < USER_TAP_AF_PRIORITY_MS) return
-
-        val elapsed = now - lastSubjectAfMs
-        if (elapsed < SUBJECT_AF_MIN_INTERVAL_MS) return
-        val movedDist = hypot(pose.focusX - lastSubjectAfX, pose.focusY - lastSubjectAfY)
-        if (lastSubjectAfMs > 0L && movedDist < SUBJECT_AF_MOVE_THRESHOLD) return
-
-        lastSubjectAfMs = now
-        lastSubjectAfX = pose.focusX
-        lastSubjectAfY = pose.focusY
-        mainHandler.post {
-            runCatching {
-                val cam = boundCamera ?: return@post
-                if (!activeLensSupportsAf) return@post
-                val display = readDisplay()
-                val factory = if (display != null) {
-                    DisplayOrientedMeteringPointFactory(display, cam.cameraInfo, 1f, 1f)
-                } else {
-                    SurfaceOrientedMeteringPointFactory(1f, 1f)
-                }
-                val point = factory.createPoint(pose.focusX.coerceIn(0f, 1f), pose.focusY.coerceIn(0f, 1f))
-                val action = FocusMeteringAction.Builder(
-                    point,
-                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-                )
-                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                    .build()
-                cam.cameraControl.startFocusAndMetering(action)
             }
         }
     }
@@ -626,7 +501,6 @@ class CameraXController(private val context: Context) {
                 )
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestFpsRange)
 
-            // Explicit CAF mode for AF-capable lenses (IMX686 main); never force CAF on Fixed Focus 0.6x
             if (activeLensSupportsAf) {
                 val targetAfMode = if (videoModeActive && afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
                     CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
@@ -638,8 +512,7 @@ class CameraXController(private val context: Context) {
                 opts.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, targetAfMode)
             }
 
-            // Force hardware EIS in Video mode (compensating for no OIS on ASUS ROG Phone 5s Sony IMX686!)
-            // Keep EIS OFF in Photo mode so still captures retain full wide optical FoV.
+            // Hardware EIS in Video mode (compensating for no OIS on ASUS ROG Phone 5s Sony IMX686)
             val videoStabModes = chars?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             val supportsEis = videoStabModes?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
             if (videoModeActive && supportsEis) {
@@ -656,7 +529,6 @@ class CameraXController(private val context: Context) {
                 )
             }
 
-            // Enable OIS on devices that have it (safe no-op on ROG Phone 5s IMX686)
             val oisModes = chars?.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
             if (oisModes?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) {
                 opts.setCaptureRequestOption(
@@ -684,6 +556,20 @@ class CameraXController(private val context: Context) {
         var supportsRaw = false
 
         currentSensorOrientation = camera.cameraInfo.sensorRotationDegrees
+
+        // Inspect real hardware exposure compensation range & step for the active lens (0.6x, 1x, or Front)
+        val expState = camera.cameraInfo.exposureState
+        if (expState.isExposureCompensationSupported) {
+            val step = expState.exposureCompensationStep.toFloat().takeIf { it > 0.01f } ?: (1f / 3f)
+            val range = expState.exposureCompensationRange
+            val minEv = (range.lower * step).coerceIn(-4.0f, -0.5f)
+            val maxEv = (range.upper * step).coerceIn(0.5f, 4.0f)
+            _hardwareEvRange.value = minEv..maxEv
+            _hardwareEvStep.value = step
+        } else {
+            _hardwareEvRange.value = -3.0f..3.0f
+            _hardwareEvStep.value = 1f / 3f
+        }
 
         runCatching {
             val cam2Info = Camera2CameraInfo.from(camera.cameraInfo)
@@ -726,7 +612,6 @@ class CameraXController(private val context: Context) {
             )
             _availableLenses.value = if (stops.isNotEmpty()) stops else defaultLensStops()
         } else {
-            // Front camera: crisp 1x (and 2x if digital zoom supported)
             val frontStops = mutableListOf(LensStop("1x", 24, 1.0f))
             if (maxZoom >= 1.9f) {
                 frontStops.add(LensStop("2x", 48, 2.0f.coerceAtMost(maxZoom)))
@@ -735,12 +620,6 @@ class CameraXController(private val context: Context) {
         }
     }
 
-    /**
-     * Switches cleanly between `0.6x • 1x • 2x • 3x`.
-     * - Uses seamless zoomRatio when on the same camera ID.
-     * - Smoothly rebinds CameraX when jumping between discrete 0.6x Ultrawide ID and 1x Main ID
-     *   (e.g., ASUS ROG Phone 5s 13MP 0.6x ↔ 64MP IMX686 1x) without breaking OpenGL texture or LUT.
-     */
     fun selectLensStop(lens: LensStop) {
         if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
             setZoomRatio(lens.zoomRatio)
@@ -766,7 +645,6 @@ class CameraXController(private val context: Context) {
         val zoomState = cam.cameraInfo.zoomState.value
         val minZ = zoomState?.minZoomRatio ?: 1.0f
         val maxZ = zoomState?.maxZoomRatio ?: 5.0f
-        // On a discrete Ultrawide camera ID, optical native view is zoomRatio = 1.0f even though UI pill is 0.6x!
         val desiredHardwareZoom = if (isActiveLensUltraWide) 1.0f else _activeZoomRatio.value
         val safeHardwareZoom = desiredHardwareZoom.coerceIn(minZ, maxZ)
         cam.cameraControl.setZoomRatio(safeHardwareZoom)
@@ -774,7 +652,6 @@ class CameraXController(private val context: Context) {
 
     fun setZoomRatio(ratio: Float) {
         if (isActiveLensUltraWide && ratio >= 0.95f && lensFacing == CameraSelector.LENS_FACING_BACK) {
-            // Switching back from discrete 0.6x to 1x+ main lens
             isActiveLensUltraWide = false
             activeBackCameraId = lensDiscovery.mainCamera?.cameraId
             _activeZoomRatio.value = ratio
@@ -802,7 +679,6 @@ class CameraXController(private val context: Context) {
         }
         currentSensorOrientation = if (isFrontCamera) 270 else 90
         _activeZoomRatio.value = 1.0f
-        _pose3D.value = Pose3DFrame(detected = false)
         _focusTapState.value = FocusTapState(status = FocusRingStatus.IDLE)
         scheduleSafeRebind()
     }
@@ -831,8 +707,10 @@ class CameraXController(private val context: Context) {
     }
 
     fun setExposureCompensation(ev: Float) {
-        evOffset = ev
-        applyHardwareEv(ev)
+        val range = _hardwareEvRange.value
+        val clamped = ev.coerceIn(range.start, range.endInclusive)
+        evOffset = clamped
+        applyHardwareEv(clamped)
     }
 
     private fun applyHardwareEv(ev: Float) {
@@ -847,9 +725,7 @@ class CameraXController(private val context: Context) {
     }
 
     /**
-     * Exact Cover-Crop + Display-Oriented Tap-to-Focus / Spot-AE metering.
-     *
-     * - Pauses 3D Subject-Aware AF for 4.0 seconds so user intent always wins.
+     * 100% Independent Cover-Crop + Display-Oriented Tap-to-Focus / Spot-AE metering.
      * - AF-capable lenses (LENS_INFO_MINIMUM_FOCUS_DISTANCE > 0f): sends FLAG_AF | FLAG_AE with 3s auto-cancel
      *   back to CAF, updating [focusTapState] from FOCUSING -> LOCKED.
      * - Fixed Focus lenses (0.6x Ultrawide / Front): sends FLAG_AE ONLY with 3s auto-cancel (zero AF stall).
@@ -866,7 +742,6 @@ class CameraXController(private val context: Context) {
         val uView = (tapX / safeW).coerceIn(0f, 1f)
         val vView = (tapY / safeH).coerceIn(0f, 1f)
 
-        lastUserTapFocusMs = System.currentTimeMillis()
         val seq = focusSequence.incrementAndGet()
 
         val tf = _frameTransform.value
@@ -882,7 +757,6 @@ class CameraXController(private val context: Context) {
 
         val cam = boundCamera
         if (cam == null) {
-            // Demo / fallback preview visual feedback
             _focusTapState.value = FocusTapState(
                 x = uView,
                 y = vView,
@@ -924,17 +798,10 @@ class CameraXController(private val context: Context) {
         runCatching {
             val future = cam.cameraControl.startFocusAndMetering(actionBuilder.build())
             future.addListener({
-                val locked = runCatching { future.get().isFocusSuccessful }.getOrDefault(false)
+                runCatching { future.get().isFocusSuccessful }
                 if (_focusTapState.value.sequenceId == seq) {
                     _focusTapState.value = _focusTapState.value.copy(
-                        status = if (!supportsAf) {
-                            FocusRingStatus.AE_ONLY
-                        } else if (locked) {
-                            FocusRingStatus.LOCKED
-                        } else {
-                            // Even if contrast/low-light returned soft convergence, settle reticle cleanly
-                            FocusRingStatus.LOCKED
-                        }
+                        status = if (supportsAf) FocusRingStatus.LOCKED else FocusRingStatus.AE_ONLY
                     )
                 }
             }, mainExecutor)
@@ -1010,14 +877,11 @@ class CameraXController(private val context: Context) {
             displayListenerRegistered = false
         }
         runCatching { cameraProvider?.unbindAll() }
-        poseTracker.release()
         activeSurface?.release()
         activeSurface = null
         boundCamera = null
         previewUseCase = null
         imageCapture = null
-        imageAnalysis = null
-        analysisExecutor.shutdownNow()
         cameraExecutor.shutdown()
     }
 
@@ -1029,9 +893,6 @@ class CameraXController(private val context: Context) {
 
     companion object {
         private const val TAG = "CameraXController"
-        private const val USER_TAP_AF_PRIORITY_MS = 4000L
-        private const val SUBJECT_AF_MIN_INTERVAL_MS = 1500L
-        private const val SUBJECT_AF_MOVE_THRESHOLD = 0.12f
 
         fun defaultLensStops(): List<LensStop> = listOf(
             LensStop("1x", 24, 1.0f),

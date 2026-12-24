@@ -54,7 +54,8 @@ enum class TimerMode(val seconds: Int) {
 enum class ShutterSoundMode {
     NIKON_MECHANICAL,
     SOFT,
-    OFF
+    OFF,
+    CUSTOM
 }
 
 enum class ColorAdjustParam {
@@ -83,34 +84,6 @@ fun computeWbShiftGain(temp: Float, tint: Float): FloatArray {
     val b = (1.0f - t * 0.18f + tn * 0.06f).coerceAtLeast(0.1f)
     return floatArrayOf(r, g, b)
 }
-
-enum class BodyFacing360 {
-    FRONT,
-    SIDE_LEFT,
-    SIDE_RIGHT,
-    BACK
-}
-
-data class Pose3DJoint(
-    val type: Int,
-    val x: Float,          // normalized 0..1 screen X
-    val y: Float,          // normalized 0..1 screen Y
-    val z: Float,          // relative 3D depth (negative = closer to camera)
-    val confidence: Float
-)
-
-data class Pose3DFrame(
-    val detected: Boolean = false,
-    val joints: List<Pose3DJoint> = emptyList(),
-    val yawDegrees360: Float = 0f,          // 0 = front, 90 = right profile, 180 = back, 270 = left profile
-    val facing: BodyFacing360 = BodyFacing360.FRONT,
-    val focusX: Float = 0.5f,               // normalized subject focus target X
-    val focusY: Float = 0.5f,               // normalized subject focus target Y
-    val subjectCenterX: Float = 0.5f,       // normalized subject center X for shader skin/light assist
-    val subjectCenterY: Float = 0.5f,       // normalized subject center Y
-    val subjectRadiusX: Float = 0f,         // normalized subject half-width (0 when no subject)
-    val subjectRadiusY: Float = 0f          // normalized subject half-height
-)
 
 /**
  * Pure Kotlin mirror of the GLSL Planckian Kelvin WB gain (5500K neutral, <5500K cools, >5500K warms).
@@ -330,6 +303,7 @@ data class AppSettings(
     val quickSaturation: Float = 0f,
     val wbKelvinEnabled: Boolean = false,
     val wbKelvin: Int = 5500,
-    val poseSkeletonOverlayEnabled: Boolean = false,
-    val shutterSoundMode: ShutterSoundMode = ShutterSoundMode.NIKON_MECHANICAL
+    val shutterSoundMode: ShutterSoundMode = ShutterSoundMode.NIKON_MECHANICAL,
+    val customShutterAudioPath: String = "",
+    val customShutterAudioName: String = ""
 )

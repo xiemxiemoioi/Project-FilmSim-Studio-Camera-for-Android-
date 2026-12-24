@@ -126,26 +126,30 @@ class UniversalLutParserTest {
     }
 
     @Test
-    fun nikonMechanicalShutterPcm_hasDualCurtainSignatureAndSoftAttenuation() {
+    fun nikonMechanicalShutterPcm_hasFourPhaseFocalPlaneSignatureAndSoftAttenuation() {
         val mech = com.filmsim.studio.app.camera.NikonShutterAudioEngine.synthesizeNikonShutterPcm(soft = false)
         val soft = com.filmsim.studio.app.camera.NikonShutterAudioEngine.synthesizeNikonShutterPcm(soft = true)
 
-        // ~98ms at 44100Hz (~4321 samples) for mechanical, ~86ms for soft
-        assertTrue("Expected ~98ms PCM buffer, got ${mech.size}", mech.size in 4000..4600)
-        assertTrue("Expected ~86ms soft PCM buffer, got ${soft.size}", soft.size in 3400..4200)
+        // ~85ms at 44100Hz (~3748 samples) for both Mechanical and Soft
+        assertEquals(3748, mech.size)
+        assertEquals(3748, soft.size)
 
-        // Curtain 1 window (0..12ms -> samples 0..529) & Curtain 2 window (23..38ms -> samples 1014..1675)
-        val peakCurtain1 = (0..529).maxOf { kotlin.math.abs(mech[it].toInt()) }
-        val peakCurtain2 = (1014..1675).maxOf { kotlin.math.abs(mech[it].toInt()) }
-        val peakTail = (3800 until mech.size).maxOf { kotlin.math.abs(mech[it].toInt()) }
+        // Phase 2: Curtain 1 open (6..24ms -> samples 264..1058)
+        // Phase 3: Physical shutter gap (28..40ms -> samples 1234..1764)
+        // Phase 4: Curtain 2 close & brake (42..72ms -> samples 1852..3175)
+        val peakCurtain1 = (264..1058).maxOf { kotlin.math.abs(mech[it].toInt()) }
+        val peakGap = (1234..1764).maxOf { kotlin.math.abs(mech[it].toInt()) }
+        val peakCurtain2 = (1852..3175).maxOf { kotlin.math.abs(mech[it].toInt()) }
+        val peakTail = (3550 until mech.size).maxOf { kotlin.math.abs(mech[it].toInt()) }
 
-        assertTrue("First curtain transient must be crisp ($peakCurtain1)", peakCurtain1 > 8000)
-        assertTrue("Second curtain transient at ~25ms must be crisp ($peakCurtain2)", peakCurtain2 > 7000)
-        assertTrue("Tail should damp smoothly below curtain peaks ($peakTail)", peakTail < peakCurtain1 / 3)
+        assertTrue("Phase 2 Curtain 1 transient must be crisp ($peakCurtain1)", peakCurtain1 > 10000)
+        assertTrue("Phase 3 physical gap ($peakGap) must stay much quieter than Curtain 1 ($peakCurtain1)", peakGap < peakCurtain1 / 3)
+        assertTrue("Phase 4 Curtain 2 closing hit must be strong & punchy ($peakCurtain2)", peakCurtain2 > 18000)
+        assertTrue("Tail should damp cleanly to near silence ($peakTail)", peakTail < peakCurtain2 / 6)
 
         val softPeak = soft.maxOf { kotlin.math.abs(it.toInt()) }
         val mechPeak = mech.maxOf { kotlin.math.abs(it.toInt()) }
-        assertTrue("Soft shutter ($softPeak) must be noticeably quieter than mechanical ($mechPeak)", softPeak < mechPeak * 0.72)
+        assertTrue("Soft shutter ($softPeak) must be noticeably quieter than mechanical ($mechPeak)", softPeak < mechPeak * 0.60)
     }
 
     @Test
@@ -174,77 +178,19 @@ class UniversalLutParserTest {
     }
 
     @Test
-    fun pose3DTracker_oneEuroFilterAnd360BodyFacingClassification() {
-        val filter = com.filmsim.studio.app.camera.OneEuroFilter3D(minCutoff = 1.6f, beta = 0.02f)
-        val p0 = filter.filter(0.5f, 0.5f, 0.0f, 0.0)
-        assertEquals(0.5f, p0.first, 0.001f)
-        // Small jitter impulse should be damped smoothly
-        val p1 = filter.filter(0.54f, 0.50f, -0.02f, 0.033)
-        assertTrue("One Euro filter should damp jitter: ${p1.first}", p1.first in 0.501f..0.535f)
-
-        // 360° Yaw & Facing checks
-        val frontYaw = com.filmsim.studio.app.camera.Pose3DTracker.computeBodyYaw360(
-            leftShoulder = com.filmsim.studio.app.data.Pose3DJoint(11, 0.62f, 0.4f, 0.0f, 0.95f),
-            rightShoulder = com.filmsim.studio.app.data.Pose3DJoint(12, 0.38f, 0.4f, 0.0f, 0.95f),
-            nose = com.filmsim.studio.app.data.Pose3DJoint(0, 0.50f, 0.25f, -0.15f, 0.95f),
-            leftEar = null,
-            rightEar = null
-        )
-        assertEquals(
-            com.filmsim.studio.app.data.BodyFacing360.FRONT,
-            com.filmsim.studio.app.camera.Pose3DTracker.classifyBodyFacing(frontYaw)
-        )
-
-        val backYaw = com.filmsim.studio.app.camera.Pose3DTracker.computeBodyYaw360(
-            leftShoulder = com.filmsim.studio.app.data.Pose3DJoint(11, 0.38f, 0.4f, 0.0f, 0.95f),
-            rightShoulder = com.filmsim.studio.app.data.Pose3DJoint(12, 0.62f, 0.4f, 0.0f, 0.95f),
-            nose = com.filmsim.studio.app.data.Pose3DJoint(0, 0.50f, 0.25f, 0.12f, 0.60f),
-            leftEar = null,
-            rightEar = null
-        )
-        assertEquals(
-            com.filmsim.studio.app.data.BodyFacing360.BACK,
-            com.filmsim.studio.app.camera.Pose3DTracker.classifyBodyFacing(backYaw)
-        )
-
-        val sideYaw = com.filmsim.studio.app.camera.Pose3DTracker.computeBodyYaw360(
-            leftShoulder = com.filmsim.studio.app.data.Pose3DJoint(11, 0.50f, 0.4f, 0.25f, 0.90f),
-            rightShoulder = com.filmsim.studio.app.data.Pose3DJoint(12, 0.50f, 0.4f, -0.25f, 0.90f),
-            nose = null,
-            leftEar = null,
-            rightEar = null
-        )
-        val sideFacing = com.filmsim.studio.app.camera.Pose3DTracker.classifyBodyFacing(sideYaw)
-        assertTrue(
-            "Expected SIDE_LEFT or SIDE_RIGHT for 90 deg yaw ($sideYaw), got $sideFacing",
-            sideFacing == com.filmsim.studio.app.data.BodyFacing360.SIDE_LEFT ||
-                sideFacing == com.filmsim.studio.app.data.BodyFacing360.SIDE_RIGHT
-        )
-    }
-
-    @Test
-    fun nikonShutterAudio_wavHeaderAndPeakNormalizedDualCurtain() {
+    fun nikonShutterAudio_wavHeaderAndPeakNormalizedFourPhaseMechanical() {
         val mechPcm = com.filmsim.studio.app.camera.NikonShutterAudioEngine.synthesizeNikonShutterPcm(soft = false)
         val softPcm = com.filmsim.studio.app.camera.NikonShutterAudioEngine.synthesizeNikonShutterPcm(soft = true)
 
-        // ~95ms @ 44.1kHz -> 4189 samples
-        assertEquals(4189, mechPcm.size)
-        assertTrue(softPcm.size > 3500)
+        // ~85ms @ 44.1kHz -> 3748 samples
+        assertEquals(3748, mechPcm.size)
+        assertEquals(3748, softPcm.size)
 
-        // Peak normalized to ~0.92 for Nikon Mech and ~0.48 for Soft (zero clipping)
+        // Peak normalized to ~0.92 for Mechanical and ~0.46 for Soft (zero clipping)
         val mechPeak = mechPcm.maxOf { kotlin.math.abs(it.toInt()) }.toFloat() / Short.MAX_VALUE.toFloat()
         val softPeak = softPcm.maxOf { kotlin.math.abs(it.toInt()) }.toFloat() / Short.MAX_VALUE.toFloat()
         assertEquals(0.92f, mechPeak, 0.02f)
-        assertEquals(0.48f, softPeak, 0.02f)
-
-        // Two distinct curtain bursts: Curtain 1 (0..12ms) and Curtain 2 (24..36ms)
-        val c1Samples = (44100 * 12) / 1000
-        val c2Start = (44100 * 24) / 1000
-        val c2End = (44100 * 36) / 1000
-        val c1Peak = (0 until c1Samples).maxOf { kotlin.math.abs(mechPcm[it].toInt()) }
-        val c2Peak = (c2Start until c2End).maxOf { kotlin.math.abs(mechPcm[it].toInt()) }
-        assertTrue("Curtain 1 should have strong crisp transient ($c1Peak)", c1Peak > 18000)
-        assertTrue("Curtain 2 (+24ms) should have strong crisp transient ($c2Peak)", c2Peak > 20000)
+        assertEquals(0.46f, softPeak, 0.02f)
 
         // Verify exact 44-byte RIFF/WAVE header + payload
         val wav = com.filmsim.studio.app.camera.NikonShutterAudioEngine.encodePcm16MonoToWav(mechPcm, 44100)

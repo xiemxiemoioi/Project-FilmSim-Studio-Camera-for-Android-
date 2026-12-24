@@ -54,8 +54,9 @@ class AppPreferences(private val context: Context) {
         val QUICK_SATURATION = floatPreferencesKey("quick_saturation")
         val WB_KELVIN_ENABLED = booleanPreferencesKey("wb_kelvin_enabled")
         val WB_KELVIN = intPreferencesKey("wb_kelvin")
-        val POSE_SKELETON_OVERLAY_ENABLED = booleanPreferencesKey("pose_skeleton_overlay_enabled")
         val SHUTTER_SOUND_MODE = stringPreferencesKey("shutter_sound_mode")
+        val CUSTOM_SHUTTER_AUDIO_PATH = stringPreferencesKey("custom_shutter_audio_path")
+        val CUSTOM_SHUTTER_AUDIO_NAME = stringPreferencesKey("custom_shutter_audio_name")
     }
 
     val settingsFlow: Flow<AppSettings> = context.filmSimDataStore.data.map { prefs ->
@@ -112,10 +113,11 @@ class AppPreferences(private val context: Context) {
             quickSaturation = prefs[Keys.QUICK_SATURATION] ?: 0f,
             wbKelvinEnabled = prefs[Keys.WB_KELVIN_ENABLED] ?: false,
             wbKelvin = (prefs[Keys.WB_KELVIN] ?: 5500).coerceIn(2500, 10000),
-            poseSkeletonOverlayEnabled = prefs[Keys.POSE_SKELETON_OVERLAY_ENABLED] ?: false,
             shutterSoundMode = prefs[Keys.SHUTTER_SOUND_MODE]
                 ?.let { runCatching { ShutterSoundMode.valueOf(it) }.getOrNull() }
-                ?: if (prefs[Keys.SHUTTER_SOUND_ENABLED] == false) ShutterSoundMode.OFF else ShutterSoundMode.NIKON_MECHANICAL
+                ?: if (prefs[Keys.SHUTTER_SOUND_ENABLED] == false) ShutterSoundMode.OFF else ShutterSoundMode.NIKON_MECHANICAL,
+            customShutterAudioPath = prefs[Keys.CUSTOM_SHUTTER_AUDIO_PATH] ?: "",
+            customShutterAudioName = prefs[Keys.CUSTOM_SHUTTER_AUDIO_NAME] ?: ""
         )
     }
 
@@ -203,8 +205,15 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setPoseSkeletonOverlayEnabled(enabled: Boolean) {
-        context.filmSimDataStore.edit { it[Keys.POSE_SKELETON_OVERLAY_ENABLED] = enabled }
+    suspend fun setCustomShutterAudio(path: String, displayName: String) {
+        context.filmSimDataStore.edit {
+            it[Keys.CUSTOM_SHUTTER_AUDIO_PATH] = path
+            it[Keys.CUSTOM_SHUTTER_AUDIO_NAME] = displayName
+            if (path.isNotBlank()) {
+                it[Keys.SHUTTER_SOUND_MODE] = ShutterSoundMode.CUSTOM.name
+                it[Keys.SHUTTER_SOUND_ENABLED] = true
+            }
+        }
     }
 
     suspend fun setQuickCaptureEnabled(enabled: Boolean) {

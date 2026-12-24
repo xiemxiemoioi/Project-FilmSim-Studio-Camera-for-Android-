@@ -93,6 +93,7 @@ fun FilmstripLutSheet(
     quickShadows: Float,
     quickSaturation: Float,
     evOffset: Float,
+    hardwareEvRange: ClosedFloatingPointRange<Float> = -3f..3f,
     batchImportProgress: Float?,
     onSelectTab: (Int) -> Unit,
     onSelectCategory: (LutCategory) -> Unit,
@@ -309,6 +310,7 @@ fun FilmstripLutSheet(
                 quickShadows = quickShadows,
                 quickSaturation = quickSaturation,
                 evOffset = evOffset,
+                hardwareEvRange = hardwareEvRange,
                 onKelvinChange = onKelvinChange,
                 onKelvinAuto = onKelvinAuto,
                 onTonePadChange = onTonePadChange,
@@ -583,6 +585,7 @@ private fun ColorAdjustTabContent(
     quickShadows: Float,
     quickSaturation: Float,
     evOffset: Float,
+    hardwareEvRange: ClosedFloatingPointRange<Float> = -3f..3f,
     onKelvinChange: (Int) -> Unit,
     onKelvinAuto: () -> Unit,
     onTonePadChange: (Float, Float) -> Unit,
@@ -778,9 +781,9 @@ private fun ColorAdjustTabContent(
                     }
                     ColorAdjustParam.EV -> {
                         Slider(
-                            value = evOffset.coerceIn(-3f, 3f),
+                            value = evOffset.coerceIn(hardwareEvRange.start, hardwareEvRange.endInclusive),
                             onValueChange = onEvChange,
-                            valueRange = -3f..3f,
+                            valueRange = hardwareEvRange,
                             colors = SliderDefaults.colors(
                                 thumbColor = NikonZColors.YellowPrimary,
                                 activeTrackColor = NikonZColors.YellowPrimary,

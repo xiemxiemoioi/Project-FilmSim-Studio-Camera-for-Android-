@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -68,6 +69,7 @@ fun SettingsModalOverlay(
     state: FilmSimUiState,
     onSetJpegQuality: (Int) -> Unit,
     onSelectShutterSoundMode: (ShutterSoundMode) -> Unit,
+    onImportCustomShutterAudio: () -> Unit,
     onToggleQuartzDate: () -> Unit,
     onToggleVirtualPower: (Boolean) -> Unit,
     onSelectDefaultLaunchMode: (CameraMode) -> Unit,
@@ -404,7 +406,7 @@ fun SettingsModalOverlay(
                     testTag = "settings_virtual_power",
                     onCheckedChange = onToggleVirtualPower
                 )
-                // 4b. Mechanical Shutter Sound Mode selector (Nikon Cơ | Nhẹ | Tắt) with instant preview click
+                // 4b. Mechanical Shutter Sound Mode selector (Màn trập cơ | Nhẹ | Tùy chỉnh | Tắt) + WAV/MP3 import
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = strings.shutterSoundModeLabel,
@@ -414,15 +416,23 @@ fun SettingsModalOverlay(
                         color = FilmColors.TextPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
+                    val hasCustomAudio = state.settings.customShutterAudioPath.isNotBlank()
+                    val soundOptions = buildList {
+                        add(ShutterSoundMode.NIKON_MECHANICAL to strings.shutterNikonMech)
+                        add(ShutterSoundMode.SOFT to strings.shutterSoft)
+                        if (hasCustomAudio) {
+                            add(
+                                ShutterSoundMode.CUSTOM to state.settings.customShutterAudioName
+                                    .ifBlank { strings.shutterCustomLabel }
+                                    .take(14)
+                            )
+                        }
+                        add(ShutterSoundMode.OFF to strings.shutterMute)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val soundOptions = listOf(
-                            ShutterSoundMode.NIKON_MECHANICAL to strings.shutterNikonMech,
-                            ShutterSoundMode.SOFT to strings.shutterSoft,
-                            ShutterSoundMode.OFF to strings.shutterMute
-                        )
                         soundOptions.forEach { (mode, label) ->
                             val selected = state.settings.shutterSoundMode == mode
                             Box(
@@ -438,19 +448,56 @@ fun SettingsModalOverlay(
                                         RoundedCornerShape(10.dp)
                                     )
                                     .clickable { onSelectShutterSoundMode(mode) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = label,
                                     fontFamily = SpaceGroteskFontFamily,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (selected) Color(0xFF0E0F14) else Color.White,
                                     maxLines = 1
                                 )
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Import custom .wav / .mp3 shutter sound via zero-permission SAF picker
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_import_shutter_audio_btn")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1A1C24))
+                            .border(
+                                width = 0.9.dp,
+                                color = NikonZColors.YellowPrimary.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable(onClick = onImportCustomShutterAudio)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AudioFile,
+                            contentDescription = strings.importShutterAudioLabel,
+                            tint = NikonZColors.YellowPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.importShutterAudioLabel,
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            color = NikonZColors.YellowPrimary,
+                            maxLines = 1
+                        )
                     }
                 }
                 SettingSwitchRow(

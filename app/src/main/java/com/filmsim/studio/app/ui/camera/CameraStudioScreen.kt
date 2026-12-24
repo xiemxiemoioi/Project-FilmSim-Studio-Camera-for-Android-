@@ -84,6 +84,15 @@ fun CameraStudioScreen(
         }
     }
 
+    // Zero-permission SAF picker for custom mechanical shutter audio (.wav / .mp3)
+    val customShutterAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCustomShutterAudio(uri)
+        }
+    }
+
     val onSelectMediaType: (MediaCaptureType) -> Unit = { type ->
         if (type == MediaCaptureType.VIDEO) {
             val audioOk = ContextCompat.checkSelfPermission(
@@ -150,13 +159,12 @@ fun CameraStudioScreen(
             onCycleFlash = viewModel::cycleFlashMode,
             onCycleGrid = viewModel::cycleGridMode,
             onCycleTimer = viewModel::cycleTimerMode,
-            onTogglePoseSkeleton = viewModel::togglePoseSkeletonOverlay,
             onCycleShutterSound = viewModel::cycleShutterSoundMode,
             onOpenSettings = { viewModel.setSettingsDialogVisible(true) },
             onStepPreset = viewModel::stepPreset,
             onOpenLutTab = viewModel::openOrToggleLutSheetTab,
             onCloseLutSheet = viewModel::closeLutDrawer,
-            onEvChange = viewModel::setEvOffset,
+            onEvChange = { ev -> viewModel.setEvOffset(ev, triggerHaptic = false) },
             onSelectMediaType = onSelectMediaType,
             onSelectLens = viewModel::selectLens,
             onTapFocus = viewModel::tapToFocusInView,
@@ -292,6 +300,7 @@ fun CameraStudioScreen(
                     quickShadows = state.settings.quickShadows,
                     quickSaturation = state.settings.quickSaturation,
                     evOffset = state.settings.evOffset,
+                    hardwareEvRange = state.hardwareEvRange,
                     batchImportProgress = state.batchImportProgress,
                     onSelectTab = viewModel::setLutSheetTab,
                     onSelectCategory = viewModel::setCategory,
@@ -305,7 +314,7 @@ fun CameraStudioScreen(
                     onHighlightsChange = viewModel::setQuickHighlights,
                     onShadowsChange = viewModel::setQuickShadows,
                     onSaturationChange = viewModel::setQuickSaturation,
-                    onEvChange = viewModel::setEvOffset,
+                    onEvChange = { ev -> viewModel.setEvOffset(ev, triggerHaptic = false) },
                     onResetAllAdjustments = viewModel::resetAllColorAdjustments,
                     onManageColorsClick = { viewModel.setManageColorsDialogVisible(true) },
                     onBatchImportClick = { batchCubeLutLauncher.launch(arrayOf("*/*")) },
@@ -341,6 +350,11 @@ fun CameraStudioScreen(
                 state = state,
                 onSetJpegQuality = viewModel::setJpegQuality,
                 onSelectShutterSoundMode = viewModel::setShutterSoundMode,
+                onImportCustomShutterAudio = {
+                    customShutterAudioLauncher.launch(
+                        arrayOf("audio/wav", "audio/x-wav", "audio/mpeg", "audio/*")
+                    )
+                },
                 onToggleQuartzDate = viewModel::toggleQuartzDate,
                 onToggleVirtualPower = viewModel::setVirtualPowerButtonEnabled,
                 onSelectDefaultLaunchMode = viewModel::setDefaultLaunchMode,

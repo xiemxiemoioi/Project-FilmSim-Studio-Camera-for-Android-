@@ -30,7 +30,6 @@ import com.filmsim.studio.app.data.LensStop
 import com.filmsim.studio.app.data.LutCategory
 import com.filmsim.studio.app.data.LutRepository
 import com.filmsim.studio.app.data.MediaCaptureType
-import com.filmsim.studio.app.data.Pose3DFrame
 import com.filmsim.studio.app.data.ShutterSoundMode
 import com.filmsim.studio.app.data.TelemetryState
 import com.filmsim.studio.app.data.TimerMode
@@ -54,11 +53,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import android.provider.OpenableColumns
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 data class FilmSimUiState(
     val destination: AppDestination = AppDestination.CAMERA,
@@ -72,7 +75,8 @@ data class FilmSimUiState(
     val availableLenses: List<LensStop> = CameraXController.defaultLensStops(),
     val activeZoomRatio: Float = 1.0f,
     val negotiatedFps: Int = 60,
-    val pose3D: Pose3DFrame = Pose3DFrame(),
+    val hardwareEvRange: ClosedFloatingPointRange<Float> = -3.0f..3.0f,
+    val hardwareEvStep: Float = 1f / 3f,
     val focusTapState: FocusTapState = FocusTapState(),
     val recentPhotos: List<CapturedPhoto> = emptyList(),
     val isFrontCamera: Boolean = false,
@@ -206,10 +210,14 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
                 wbKelvinTemp = if (initialSettings.wbKelvinEnabled) initialSettings.wbKelvin.toFloat() else 5500f,
                 saturationAdjust = initialSettings.quickSaturation
             )
-            cameraController.setPoseTrackingEnabled(initialSettings.poseSkeletonOverlayEnabled)
-
-            // Pre-synthesize procedural Nikon dual-curtain mechanical shutter PCM off Main Thread (<2ms)
+            // Pre-synthesize procedural 4-phase mechanical shutter PCM off Main Thread (<2ms)
             nikonShutterAudio.preloadAsync(viewModelScope)
+            if (initialSettings.customShutterAudioPath.isNotBlank()) {
+                nikonShutterAudio.loadCustomAudioFile(
+                    filePath = initialSettings.customShutterAudioPath,
+                    playPreviewOnLoad = false
+                )
+            }
 
             // Read custom LUT metadata list on IO, then LAZY-LOAD ONLY the 1 active LUT first
             val savedLuts = lutRepository.loadSavedLuts()
@@ -305,8 +313,13 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            cameraController.pose3D.collect { pose ->
-                _uiState.update { it.copy(pose3D = pose) }
+            cameraController.hardwareEvRange.collect { range ->
+                _uiState.update { it.copy(hardwareEvRange = range) }
+            }
+        }
+        viewModelScope.launch {
+            cameraController.hardwareEvStep.collect { step ->
+                _uiState.update { it.copy(hardwareEvStep = step) }
             }
         }
         viewModelScope.launch {
@@ -723,39 +736,102 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun togglePoseSkeletonOverlay() {
-        deviceTelemetry.performTickHaptic()
-        val next = !_uiState.value.settings.poseSkeletonOverlayEnabled
-        _uiState.update { it.copy(settings = it.settings.copy(poseSkeletonOverlayEnabled = next)) }
-        cameraController.setPoseTrackingEnabled(next)
-        viewModelScope.launch { preferences.setPoseSkeletonOverlayEnabled(next) }
-    }
-
     fun setShutterSoundMode(mode: ShutterSoundMode) {
-        if (mode != ShutterSoundMode.OFF) {
-            // Instant audible preview click + tactile feedback whenever user selects Nikon Cơ or Nhẹ
-            nikonShutterAudio.triggerPhotoShutter(mode)
+        val resolvedMode = if (mode == ShutterSoundMode.CUSTOM && _uiState.value.settings.customShutterAudioPath.isBlank()) {
+            ShutterSoundMode.NIKON_MECHANICAL
+        } else {
+            mode
+        }
+        if (resolvedMode != ShutterSoundMode.OFF) {
+            // Instant audible preview click + tactile feedback whenever user selects Mechanical, Soft, or Custom
+            nikonShutterAudio.triggerPhotoShutter(resolvedMode)
         } else {
             deviceTelemetry.performTickHaptic()
         }
         _uiState.update {
             it.copy(
                 settings = it.settings.copy(
-                    shutterSoundMode = mode,
-                    shutterSoundEnabled = mode != ShutterSoundMode.OFF
+                    shutterSoundMode = resolvedMode,
+                    shutterSoundEnabled = resolvedMode != ShutterSoundMode.OFF
                 )
             )
         }
-        viewModelScope.launch { preferences.setShutterSoundMode(mode) }
+        viewModelScope.launch { preferences.setShutterSoundMode(resolvedMode) }
     }
 
     fun cycleShutterSoundMode() {
+        val hasCustom = _uiState.value.settings.customShutterAudioPath.isNotBlank()
         val next = when (_uiState.value.settings.shutterSoundMode) {
             ShutterSoundMode.NIKON_MECHANICAL -> ShutterSoundMode.SOFT
-            ShutterSoundMode.SOFT -> ShutterSoundMode.OFF
+            ShutterSoundMode.SOFT -> if (hasCustom) ShutterSoundMode.CUSTOM else ShutterSoundMode.OFF
+            ShutterSoundMode.CUSTOM -> ShutterSoundMode.OFF
             ShutterSoundMode.OFF -> ShutterSoundMode.NIKON_MECHANICAL
         }
         setShutterSoundMode(next)
+    }
+
+    /**
+     * Imports a user-selected `.wav` or `.mp3` shutter sound file via zero-permission SAF,
+     * copies it permanently into app-private `filesDir`, loads it into SoundPool, switches
+     * active mode to [ShutterSoundMode.CUSTOM], and plays a 1-shot preview immediately.
+     */
+    fun importCustomShutterAudio(uri: Uri) {
+        val strings = LocalizationManager.getStrings(_uiState.value.settings.languageCode)
+        viewModelScope.launch(Dispatchers.IO) {
+            val imported = runCatching {
+                val resolver = appContext.contentResolver
+                val rawName = queryDisplayName(uri) ?: "custom_shutter.wav"
+                val lower = rawName.lowercase(Locale.US)
+                val ext = when {
+                    lower.endsWith(".mp3") -> "mp3"
+                    lower.endsWith(".wav") -> "wav"
+                    else -> {
+                        val mime = resolver.getType(uri).orEmpty().lowercase(Locale.US)
+                        if (mime.contains("mpeg") || mime.contains("mp3")) "mp3" else "wav"
+                    }
+                }
+                val destDir = File(appContext.filesDir, "shutter_audio").apply { mkdirs() }
+                // Clean up previous custom file with a different extension
+                destDir.listFiles()?.forEach { old -> old.delete() }
+                val destFile = File(destDir, "custom_shutter_${System.currentTimeMillis()}.$ext")
+                resolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val copied = input.copyTo(output)
+                        if (copied <= 0L) error("Empty audio file")
+                        output.flush()
+                    }
+                } ?: error("Unable to read selected audio file")
+
+                val cleanName = rawName.substringBeforeLast('.').ifBlank { rawName }.take(24)
+                destFile.absolutePath to cleanName
+            }
+
+            imported.onSuccess { (path, displayName) ->
+                preferences.setCustomShutterAudio(path, displayName)
+                nikonShutterAudio.loadCustomAudioFile(path, playPreviewOnLoad = true)
+                _uiState.update {
+                    it.copy(
+                        settings = it.settings.copy(
+                            customShutterAudioPath = path,
+                            customShutterAudioName = displayName,
+                            shutterSoundMode = ShutterSoundMode.CUSTOM,
+                            shutterSoundEnabled = true
+                        )
+                    )
+                }
+                showBanner("${strings.shutterAudioImportedNotice}: $displayName")
+            }.onFailure {
+                showBanner(strings.shutterAudioImportFailedNotice)
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
     }
 
     fun finishLaunchZIntro() {
@@ -865,15 +941,17 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         setTonePad(0f, 0f)
     }
 
-    fun setEvOffset(ev: Float) {
-        val clamped = (Math.round(ev * 10f) / 10f).coerceIn(-3.0f, 3.0f)
-        if (clamped != _uiState.value.settings.evOffset) {
+    fun setEvOffset(ev: Float, triggerHaptic: Boolean = true) {
+        val hwRange = _uiState.value.hardwareEvRange
+        val clamped = ((ev * 100f).roundToInt() / 100f).coerceIn(hwRange.start, hwRange.endInclusive)
+        val snappedZero = if (kotlin.math.abs(clamped) < 0.04f) 0f else clamped
+        if (triggerHaptic && kotlin.math.abs(snappedZero - _uiState.value.settings.evOffset) >= 0.08f) {
             deviceTelemetry.performTickHaptic()
         }
-        _uiState.update { it.copy(settings = it.settings.copy(evOffset = clamped)) }
-        cameraController.setExposureCompensation(clamped)
+        _uiState.update { it.copy(settings = it.settings.copy(evOffset = snappedZero)) }
+        cameraController.setExposureCompensation(snappedZero)
         syncRendererWithState()
-        viewModelScope.launch { preferences.setEvOffset(clamped) }
+        viewModelScope.launch { preferences.setEvOffset(snappedZero) }
     }
 
     fun stepEv(delta: Float) {
