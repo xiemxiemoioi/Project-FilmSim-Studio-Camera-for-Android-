@@ -134,6 +134,7 @@ class FilmGlEngine(
     @Volatile private var quickSaturation = 0f
     @Volatile private var wbKelvin = 5500f
     @Volatile private var zoomSmoothFactor = 0.18f
+    @Volatile private var fast4k60Mode = false
     @Volatile private var wipeStartTimeMs = 0L
     @Volatile private var invertFlashStartMs = 0L
     @Volatile private var lastPresetId = ""
@@ -329,8 +330,10 @@ class FilmGlEngine(
         requestRender()
     }
 
-    fun setGyroTimestampOffsetMs(offsetMs: Int) {
-        gyroStabilizer.setGyroTimestampOffsetMs(offsetMs)
+    fun setFast4k60Mode(enabled: Boolean) {
+        if (fast4k60Mode == enabled) return
+        fast4k60Mode = enabled
+        requestRender()
     }
 
     fun setLifecycleResumed(resumed: Boolean) {
@@ -659,7 +662,8 @@ class FilmGlEngine(
             wbKelvin = wbKelvin,
             texelSizeX = 1f / texW.coerceAtLeast(1).toFloat(),
             texelSizeY = 1f / texH.coerceAtLeast(1).toFloat(),
-            zoomSmoothFactor = zoomSmoothFactor
+            zoomSmoothFactor = zoomSmoothFactor,
+            fast4k60Mode = fast4k60Mode
         )
 
         // Smoothly ramp Gyro-EIS crop/warp blend over ~200ms when toggling Photo <-> Video or Off <-> Standard <-> Super Steady
@@ -686,14 +690,16 @@ class FilmGlEngine(
             EGL14.eglSwapBuffers(eglDisplay, windowSurface)
         }
 
-        // Pass 2: Render identical graded + Gyro-EIS perspective-stabilized frame to hardware MediaCodec 1080p 60fps surface
+        // Pass 2: Render identical graded + Gyro-EIS perspective-stabilized frame to hardware MediaCodec (FHD/4K 30-60fps)
         if (hasVideoTarget && EGL14.eglMakeCurrent(eglDisplay, encoderSurface, encoderSurface, eglContext)) {
             GLES30.glViewport(0, 0, videoWidth, videoHeight)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             renderActiveSceneLocked(videoWidth, videoHeight, state, frameCorrectionQuat, activeStabMode, easedEisBlend)
             val rawPtsNs = if (useLiveCamera && !hasCustomPhoto && lastCameraTimestampNs > 0L) {
                 if (firstCameraFrameTimestampNs < 0L) {
-                    firstCameraFrameTimestampNs = lastCameraTimestampNs
+                    // Anchor real SurfaceTexture hardware frame cadence tightly to audio startTimeNs for 4K 60fps A/V sync
+                    val audioLeadNs = (System.nanoTime() - videoStartTimeNs).coerceIn(0L, 120_000_000L)
+                    firstCameraFrameTimestampNs = lastCameraTimestampNs - audioLeadNs
                 }
                 (lastCameraTimestampNs - firstCameraFrameTimestampNs).coerceAtLeast(0L)
             } else {

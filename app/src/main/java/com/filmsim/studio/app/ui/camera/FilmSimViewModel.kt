@@ -17,6 +17,7 @@ import com.filmsim.studio.app.camera.FilmVideoRecorder
 import com.filmsim.studio.app.camera.GalleryMediaListUtils
 import com.filmsim.studio.app.camera.MediaDeleteResult
 import com.filmsim.studio.app.camera.MediaStoreSaver
+import com.filmsim.studio.app.camera.NegotiatedVideoConfig
 import com.filmsim.studio.app.camera.NikonShutterAudioEngine
 import com.filmsim.studio.app.data.AppDestination
 import com.filmsim.studio.app.data.AppPreferences
@@ -36,6 +37,7 @@ import com.filmsim.studio.app.data.MediaCaptureType
 import com.filmsim.studio.app.data.ShutterSoundMode
 import com.filmsim.studio.app.data.TelemetryState
 import com.filmsim.studio.app.data.TimerMode
+import com.filmsim.studio.app.data.VideoQuality
 import com.filmsim.studio.app.data.VideoStabilizationMode
 import com.filmsim.studio.app.data.WatermarkStyle
 import com.filmsim.studio.app.gl.CapturePostProcessConfig
@@ -91,6 +93,7 @@ data class FilmSimUiState(
     val availableLenses: List<LensStop> = CameraXController.defaultLensStops(),
     val activeZoomRatio: Float = 1.0f,
     val negotiatedFps: Int = 60,
+    val effectiveVideoConfig: NegotiatedVideoConfig = NegotiatedVideoConfig.defaultFhd60(),
     val hardwareEvRange: ClosedFloatingPointRange<Float> = -3.0f..3.0f,
     val hardwareEvStep: Float = 1f / 3f,
     val focusTapState: FocusTapState = FocusTapState(),
@@ -232,7 +235,7 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
                 saturationAdjust = initialSettings.quickSaturation
             )
             glEngine.setVideoStabilizationMode(initialSettings.videoStabilizationMode)
-            glEngine.setGyroTimestampOffsetMs(initialSettings.gyroTimestampOffsetMs)
+            cameraController.setVideoQuality(initialSettings.videoQuality)
             // Pre-synthesize procedural 4-phase mechanical shutter PCM off Main Thread (<2ms)
             nikonShutterAudio.preloadAsync(viewModelScope)
             if (initialSettings.customShutterAudioPath.isNotBlank()) {
@@ -344,6 +347,20 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             cameraController.negotiatedFps.collect { fps ->
                 _uiState.update { it.copy(negotiatedFps = fps) }
+            }
+        }
+        viewModelScope.launch {
+            cameraController.effectiveVideoConfig.collect { cfg ->
+                val prev = _uiState.value.effectiveVideoConfig
+                _uiState.update { it.copy(effectiveVideoConfig = cfg) }
+                val isVideo = _uiState.value.mediaCaptureType == MediaCaptureType.VIDEO
+                glEngine.setFast4k60Mode(isVideo && cfg.effectiveQuality == VideoQuality.UHD_60 && cfg.effectiveFps >= 55)
+                if (isVideo && cfg.wasDowngraded &&
+                    (prev.effectiveBadge != cfg.effectiveBadge || prev.requestedQuality != cfg.requestedQuality || !prev.wasDowngraded)
+                ) {
+                    val strings = LocalizationManager.getStrings(_uiState.value.settings.languageCode)
+                    showBanner(String.format(Locale.US, strings.videoQualityFallbackNotice, cfg.effectiveBadge))
+                }
             }
         }
         viewModelScope.launch {
@@ -540,8 +557,11 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         }
         deviceTelemetry.performTickHaptic()
         val isVideo = type == MediaCaptureType.VIDEO
+        cameraController.setVideoQuality(_uiState.value.settings.videoQuality)
         cameraController.setVideoCapturePriority(isVideo)
         glEngine.setVideoModeActive(isVideo)
+        val cfg = _uiState.value.effectiveVideoConfig
+        glEngine.setFast4k60Mode(isVideo && cfg.effectiveQuality == VideoQuality.UHD_60 && cfg.effectiveFps >= 55)
         _uiState.update { it.copy(mediaCaptureType = type) }
     }
 
@@ -554,13 +574,22 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { preferences.setVideoStabilizationMode(mode) }
     }
 
-    fun setGyroTimestampOffsetMs(offsetMs: Int) {
-        val clamped = offsetMs.coerceIn(-40, 40)
-        glEngine.setGyroTimestampOffsetMs(clamped)
+    fun setVideoQuality(quality: VideoQuality) {
+        if (_uiState.value.isRecordingVideo) return
+        deviceTelemetry.performTickHaptic()
         _uiState.update {
-            it.copy(settings = it.settings.copy(gyroTimestampOffsetMs = clamped))
+            it.copy(settings = it.settings.copy(videoQuality = quality))
         }
-        viewModelScope.launch { preferences.setGyroTimestampOffsetMs(clamped) }
+        cameraController.setVideoQuality(quality)
+        val isVideo = _uiState.value.mediaCaptureType == MediaCaptureType.VIDEO
+        glEngine.setFast4k60Mode(isVideo && quality == VideoQuality.UHD_60)
+        viewModelScope.launch { preferences.setVideoQuality(quality) }
+    }
+
+    fun cycleVideoQuality() {
+        if (_uiState.value.isRecordingVideo) return
+        val next = _uiState.value.settings.videoQuality.next()
+        setVideoQuality(next)
     }
 
     fun setCameraLifecycleResumed(resumed: Boolean) {
@@ -1478,7 +1507,9 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         } else {
             state.activeBodyMode
         }
-        val (videoW, videoH) = videoDimensionsForMode(bodyMode)
+        val effectiveCfg = state.effectiveVideoConfig
+        val effectiveQuality = effectiveCfg.effectiveQuality
+        val (videoW, videoH) = videoDimensionsForMode(bodyMode, effectiveQuality)
         val audioGranted = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.RECORD_AUDIO
@@ -1487,7 +1518,8 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
 
         // Video mode NEVER plays mechanical shutter sound; gentle pip only
         nikonShutterAudio.triggerVideoCue(state.settings.shutterSoundMode)
-        val targetFps = state.negotiatedFps.coerceIn(30, 60)
+        val targetFps = effectiveCfg.effectiveFps.coerceIn(24, 60)
+        glEngine.setFast4k60Mode(effectiveQuality == VideoQuality.UHD_60 && targetFps >= 55)
 
         viewModelScope.launch {
             try {
@@ -1496,7 +1528,8 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
                     width = videoW,
                     height = videoH,
                     withAudio = audioGranted,
-                    fps = targetFps
+                    fps = targetFps,
+                    videoQuality = effectiveQuality
                 )
                 val inputSurface = withContext(Dispatchers.IO) { recorder.start() }.getOrElse {
                     showBanner(strings.videoFailed)
@@ -1614,12 +1647,23 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun videoDimensionsForMode(mode: CameraMode): Pair<Int, Int> = when (mode) {
-        CameraMode.X100VI -> 1920 to 1080
-        CameraMode.X_HALF -> 1088 to 1632
-        CameraMode.MEDIUM_FORMAT -> 1440 to 1080
-        CameraMode.XPAN -> 1920 to 704
-        CameraMode.LUT_STUDIO, CameraMode.QUICK -> 1920 to 1080
+    private fun videoDimensionsForMode(mode: CameraMode, quality: VideoQuality): Pair<Int, Int> {
+        if (quality.is4k) {
+            return when (mode) {
+                CameraMode.X100VI -> 3840 to 2160
+                CameraMode.X_HALF -> 1440 to 2160
+                CameraMode.MEDIUM_FORMAT -> 2880 to 2160
+                CameraMode.XPAN -> 3840 to 1408
+                CameraMode.LUT_STUDIO, CameraMode.QUICK -> 3840 to 2160
+            }
+        }
+        return when (mode) {
+            CameraMode.X100VI -> 1920 to 1080
+            CameraMode.X_HALF -> 1088 to 1632
+            CameraMode.MEDIUM_FORMAT -> 1440 to 1080
+            CameraMode.XPAN -> 1920 to 704
+            CameraMode.LUT_STUDIO, CameraMode.QUICK -> 1920 to 1080
+        }
     }
 
     fun capturePhoto() {
@@ -1862,7 +1906,6 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         val matchedLens = st.availableLenses.minByOrNull { kotlin.math.abs(it.zoomRatio - st.activeZoomRatio) }
         glEngine.updateZoomSmooth(st.activeZoomRatio, isUltraWide = matchedLens?.isUltraWide == true || st.activeZoomRatio < 0.85f)
         glEngine.setVideoStabilizationMode(st.settings.videoStabilizationMode)
-        glEngine.setGyroTimestampOffsetMs(st.settings.gyroTimestampOffsetMs)
     }
 
     private fun showBanner(message: String) {

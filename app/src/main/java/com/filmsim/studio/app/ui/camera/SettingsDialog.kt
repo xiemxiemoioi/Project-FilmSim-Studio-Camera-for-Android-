@@ -39,8 +39,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -57,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.filmsim.studio.app.data.CameraMode
 import com.filmsim.studio.app.data.ShutterSoundMode
+import com.filmsim.studio.app.data.VideoQuality
 import com.filmsim.studio.app.data.VideoStabilizationMode
 import com.filmsim.studio.app.data.WatermarkStyle
 import com.filmsim.studio.app.i18n.AppLanguage
@@ -65,7 +64,6 @@ import com.filmsim.studio.app.ui.components.NikonZColors
 import com.filmsim.studio.app.ui.theme.FilmColors
 import com.filmsim.studio.app.ui.theme.OledMonoStyle
 import com.filmsim.studio.app.ui.theme.SpaceGroteskFontFamily
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -73,7 +71,7 @@ fun SettingsModalOverlay(
     state: FilmSimUiState,
     onSetJpegQuality: (Int) -> Unit,
     onSelectVideoStabilizationMode: (VideoStabilizationMode) -> Unit,
-    onGyroTimestampOffsetChange: (Int) -> Unit,
+    onSelectVideoQuality: (VideoQuality) -> Unit,
     onSelectShutterSoundMode: (ShutterSoundMode) -> Unit,
     onImportCustomShutterAudio: () -> Unit,
     onToggleQuartzDate: () -> Unit,
@@ -407,7 +405,7 @@ fun SettingsModalOverlay(
 
                 HorizontalDivider(color = FilmColors.GlassBorder)
 
-                // 3b. Real-Time Gyro-EIS Video Stabilization (Tắt / Chuẩn / Siêu chống rung) + Gyro Sync (-40ms..+40ms)
+                // 3b. Real-Time Gyro-EIS Video Stabilization (Tắt / Chuẩn / Siêu chống rung; locked +15ms gyro sync)
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = strings.videoStabilizationLabel,
@@ -455,62 +453,70 @@ fun SettingsModalOverlay(
                             }
                         }
                     }
+                }
 
-                    if (state.settings.videoStabilizationMode != VideoStabilizationMode.OFF) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        val offsetMs = state.settings.gyroTimestampOffsetMs
-                        val formattedOffset = if (offsetMs > 0) "+${offsetMs}ms" else "${offsetMs}ms"
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = strings.gyroSyncOffsetLabel,
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontSize = 12.sp,
-                                color = FilmColors.TextSecondary
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 3c. Video Quality selector (FHD 60 / 4K 30 / 4K 60 — True 4K OpenGL ES 3.0 + HEVC)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = strings.videoQualityLabel,
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = FilmColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VideoQuality.entries.forEach { quality ->
+                            val selected = state.settings.videoQuality == quality
+                            val subSpec = if (quality.is4k) {
+                                "2160p • ${quality.targetFps}fps"
+                            } else {
+                                "1080p • ${quality.targetFps}fps"
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_video_quality_${quality.name.lowercase()}")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) NikonZColors.YellowPrimary else Color(0xFF1F1D26))
+                                    .border(
+                                        1.dp,
+                                        if (selected) NikonZColors.YellowPrimary else FilmColors.GlassBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onSelectVideoQuality(quality) }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
-                                    text = formattedOffset,
-                                    style = OledMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-                                    color = NikonZColors.YellowPrimary,
-                                    modifier = Modifier.testTag("settings_gyro_offset_value")
+                                    text = quality.shortBadge,
+                                    style = OledMonoStyle.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (selected) Color(0xFF0E0F14) else Color.White,
+                                    maxLines = 1
                                 )
-                                if (offsetMs != 18) {
-                                    Text(
-                                        text = strings.gyroSyncResetDefault,
-                                        style = OledMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                        color = Color.White.copy(alpha = 0.82f),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("settings_gyro_offset_reset_btn")
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF24232E))
-                                            .border(0.8.dp, FilmColors.GlassBorder, RoundedCornerShape(8.dp))
-                                            .clickable { onGyroTimestampOffsetChange(18) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                                Text(
+                                    text = subSpec,
+                                    style = OledMonoStyle.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = if (selected) {
+                                        Color(0xFF0E0F14).copy(alpha = 0.78f)
+                                    } else {
+                                        FilmColors.TextSecondary
+                                    },
+                                    maxLines = 1
+                                )
                             }
                         }
-                        Slider(
-                            value = offsetMs.toFloat(),
-                            onValueChange = { onGyroTimestampOffsetChange(it.roundToInt()) },
-                            valueRange = -40f..40f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = NikonZColors.YellowPrimary,
-                                activeTrackColor = NikonZColors.YellowPrimary,
-                                inactiveTrackColor = Color(0xFF2D2B38)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_gyro_offset_slider")
-                        )
                     }
                 }
 

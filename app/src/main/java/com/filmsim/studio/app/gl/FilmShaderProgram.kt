@@ -32,7 +32,8 @@ data class RenderGradingState(
     val wbKelvin: Float = 5500f,
     val texelSizeX: Float = 1f / 1920f,
     val texelSizeY: Float = 1f / 1080f,
-    val zoomSmoothFactor: Float = 0.20f
+    val zoomSmoothFactor: Float = 0.20f,
+    val fast4k60Mode: Boolean = false
 )
 
 class FilmShaderProgram(private val useExternalOes: Boolean) {
@@ -68,6 +69,7 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
     private var uKelvinLoc = -1
     private var uTexelSizeLoc = -1
     private var uZoomSmoothLoc = -1
+    private var uFast4k60Loc = -1
 
     // Current & previous preset packed uniforms (7 vec4s each)
     private var uCurrVec0Loc = -1
@@ -139,6 +141,7 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
         uKelvinLoc = GLES30.glGetUniformLocation(programId, "uKelvin")
         uTexelSizeLoc = GLES30.glGetUniformLocation(programId, "uTexelSize")
         uZoomSmoothLoc = GLES30.glGetUniformLocation(programId, "uZoomSmooth")
+        uFast4k60Loc = GLES30.glGetUniformLocation(programId, "uFast4k60")
 
         uCurrVec0Loc = GLES30.glGetUniformLocation(programId, "uCurr0")
         uCurrVec1Loc = GLES30.glGetUniformLocation(programId, "uCurr1")
@@ -203,6 +206,7 @@ class FilmShaderProgram(private val useExternalOes: Boolean) {
         GLES30.glUniform1f(uKelvinLoc, state.wbKelvin)
         GLES30.glUniform2f(uTexelSizeLoc, state.texelSizeX, state.texelSizeY)
         GLES30.glUniform1f(uZoomSmoothLoc, state.zoomSmoothFactor.coerceIn(0f, 1f))
+        GLES30.glUniform1i(uFast4k60Loc, if (state.fast4k60Mode) 1 else 0)
 
         uploadPresetParams(
             state.currentParams,
@@ -328,6 +332,7 @@ uniform vec4 uToneAdjust;    // x = contrast, y = highlights, z = shadows, w = s
 uniform float uKelvin;       // Color temperature in Kelvin (2500..10000, 5500 = neutral)
 uniform vec2 uTexelSize;     // 1.0 / width, 1.0 / height
 uniform float uZoomSmooth;   // Edge-preserving bilateral smooth strength (scales softly with zoom)
+uniform int uFast4k60;       // 1 = Adreno 660 4K 60fps fast path (1-tap OES + full LUT/WB/Gyro-EIS)
 
 uniform vec4 uCurr0; // contrast, sat, shadowLift, highlightRolloff
 uniform vec4 uCurr1; // colorChrome, grain, halation, vignette
@@ -576,7 +581,7 @@ vec3 applyProceduralFilm(
         col += vec3(0.95, 0.26, 0.08) * hot * halationAmt * 0.28;
     }
 
-    if (grainAmt > 0.001) {
+    if (uFast4k60 == 0 && grainAmt > 0.001) {
         float gNoise = hashGrain(gl_FragCoord.xy * 0.75, uTime);
         float weight = smoothstep(0.02, 0.28, luma) * (1.0 - smoothstep(0.58, 0.96, luma) * 0.72);
         col += vec3(gNoise * grainAmt * 0.24 * (0.45 + weight));
@@ -633,8 +638,11 @@ void main() {
     vec2 warpedScreenUv = clamp(stabH.xy / max(stabH.z, 1e-4), 0.0, 1.0);
     vec2 sampledTexCoord = (uStMatrix * uCorrectionMatrix * vec4(warpedScreenUv, 0.0, 1.0)).xy;
 
-    // 1. Edge-preserving bilateral smooth input sampling (zero oversharpening, silky zoom detail)
-    vec3 rawSrgb = sampleCinematicBilateralSmooth(sampledTexCoord, uTexelSize, uZoomSmooth);
+    // 1. Input sampling: at 4K 60fps, bypass heavy 5-tap bilateral filter (5x less OES bandwidth on Adreno 660)
+    //    while keeping 100% of 3D LUT, 2D WB/color grading, and real-time Gyro-EIS homography.
+    vec3 rawSrgb = (uFast4k60 == 1)
+        ? texture(uInputTex, clamp(sampledTexCoord, 0.0, 1.0)).rgb
+        : sampleCinematicBilateralSmooth(sampledTexCoord, uTexelSize, uZoomSmooth);
 
     // 2. sRGB -> Linear (clean untouched sensor color)
     vec3 lin = srgbToLinear(rawSrgb);
@@ -658,8 +666,10 @@ void main() {
     vec3 currGraded;
     if (uUseLut == 1) {
         currGraded = apply3DLut(lin);
-        float gNoise = hashGrain(gl_FragCoord.xy * 0.75, uTime);
-        currGraded = clamp(currGraded + vec3(gNoise * uCurr1.y * 0.16), 0.0, 1.0);
+        if (uFast4k60 == 0 && uCurr1.y > 0.001) {
+            float gNoise = hashGrain(gl_FragCoord.xy * 0.75, uTime);
+            currGraded = clamp(currGraded + vec3(gNoise * uCurr1.y * 0.16), 0.0, 1.0);
+        }
     } else {
         currGraded = applyProceduralFilm(
             lin, uCurr0, uCurr1, uCurr2, uCurr3, uCurr4, uCurr5, uCurr6

@@ -726,7 +726,7 @@ object GyroAxisRemapper {
  * - Samples at `SensorManager.SENSOR_DELAY_FASTEST` on a dedicated high-priority HandlerThread
  *   (never blocks Main or GL threads; gracefully falls back to 200Hz if OEM restricts fastest).
  * - Buffers ~160 samples in [GyroRingBuffer] and synchronizes precisely to `SurfaceTexture.getTimestamp()`
- *   with user-tunable [gyroTimestampOffsetMs] (default `+18ms`).
+ *   with a fixed `+15ms` (`15_000_000L` ns) sensor-to-frame sync offset.
  * - Strictly lifecycle-safe: automatically unregisters `SensorEventListener` on `ON_PAUSE`/`ON_STOP`,
  *   when switching to Photo mode, or when stabilization mode is `OFF` to guarantee zero standby battery draw.
  */
@@ -750,7 +750,6 @@ class RealTimeGyroStabilizer(context: Context) : SensorEventListener {
     @Volatile private var videoModeActive = false
     @Volatile private var appLifecycleResumed = true
     @Volatile private var stabilizationMode = VideoStabilizationMode.STANDARD
-    @Volatile private var gyroTimestampOffsetNs = DEFAULT_GYRO_OFFSET_MS * 1_000_000L
     @Volatile private var isFrontCamera = false
     @Volatile private var isRegistered = false
 
@@ -784,10 +783,6 @@ class RealTimeGyroStabilizer(context: Context) : SensorEventListener {
             lastFrameSyncedTimestampNs = 0L
         }
         updateSensorRegistration()
-    }
-
-    fun setGyroTimestampOffsetMs(offsetMs: Int) {
-        gyroTimestampOffsetNs = offsetMs.coerceIn(-40, 40) * 1_000_000L
     }
 
     fun updateCameraFacing(frontCamera: Boolean) {
@@ -888,8 +883,8 @@ class RealTimeGyroStabilizer(context: Context) : SensorEventListener {
 
     /**
      * Synchronizes gyroscope integration to the exact camera frame timestamp
-     * (`SurfaceTexture.getTimestamp() + gyroTimestampOffsetNs`) and returns the single
-     * shared stabilization quaternion `qCorrection` for BOTH Preview and MediaCodec 1080p 60fps.
+     * (`SurfaceTexture.getTimestamp() + GYRO_TIMESTAMP_OFFSET_NS`) and returns the single
+     * shared stabilization quaternion `qCorrection` for BOTH Preview and MediaCodec output.
      */
     fun computeCorrectionForCameraFrame(cameraFrameTimestampNs: Long): Quaternion {
         val mode = stabilizationMode
@@ -899,7 +894,7 @@ class RealTimeGyroStabilizer(context: Context) : SensorEventListener {
 
         synchronized(lock) {
             val syncedTs = if (cameraFrameTimestampNs > 0L) {
-                cameraFrameTimestampNs + gyroTimestampOffsetNs
+                cameraFrameTimestampNs + GYRO_TIMESTAMP_OFFSET_NS
             } else {
                 ringBuffer.latestTimestampNs()
             }
@@ -933,6 +928,6 @@ class RealTimeGyroStabilizer(context: Context) : SensorEventListener {
 
     companion object {
         private const val TAG = "RealTimeGyroStabilizer"
-        const val DEFAULT_GYRO_OFFSET_MS = 18
+        const val GYRO_TIMESTAMP_OFFSET_NS = 15_000_000L
     }
 }

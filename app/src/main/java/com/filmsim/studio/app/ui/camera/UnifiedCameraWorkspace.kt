@@ -146,6 +146,7 @@ fun UnifiedCameraWorkspace(
     onCloseLutSheet: () -> Unit,
     onEvChange: (Float) -> Unit,
     onSelectMediaType: (MediaCaptureType) -> Unit,
+    onCycleVideoQuality: () -> Unit,
     onSelectLens: (LensStop) -> Unit,
     onTapFocus: (tapX: Float, tapY: Float, viewW: Float, viewH: Float) -> Unit,
     onClearFocusRing: () -> Unit,
@@ -351,12 +352,14 @@ fun UnifiedCameraWorkspace(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val telemetryText = if (state.mediaCaptureType == MediaCaptureType.VIDEO) {
+                        val isVideo = state.mediaCaptureType == MediaCaptureType.VIDEO
+                        val telemetryText = if (isVideo) {
+                            val cfg = state.effectiveVideoConfig
                             val eisBadge = state.settings.videoStabilizationMode.hudBadge
                             if (eisBadge.isNotEmpty()) {
-                                "1080p • ${state.negotiatedFps}fps • $eisBadge"
+                                "${cfg.resolutionLabel} • ${cfg.effectiveFps}fps • $eisBadge"
                             } else {
-                                "1080p • ${state.negotiatedFps}fps"
+                                "${cfg.resolutionLabel} • ${cfg.effectiveFps}fps"
                             }
                         } else {
                             "${state.telemetry.shutterFormatted} • ${state.telemetry.apertureFormatted} • ISO ${state.telemetry.iso}"
@@ -373,6 +376,33 @@ fun UnifiedCameraWorkspace(
                                 .border(0.75.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(16.dp))
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         )
+
+                        if (isVideo) {
+                            val effCfg = state.effectiveVideoConfig
+                            val is4kActive = effCfg.effectiveQuality.is4k
+                            Text(
+                                text = effCfg.effectiveBadge,
+                                style = OledMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                color = if (is4kActive) NikonZColors.YellowPrimary else Color.White,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("quick_video_quality_pill")
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xB80B0D12))
+                                    .border(
+                                        width = 0.9.dp,
+                                        color = if (is4kActive) {
+                                            NikonZColors.YellowPrimary.copy(alpha = 0.85f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.30f)
+                                        },
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable(onClick = onCycleVideoQuality)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
 
                         if (activeBody == CameraMode.X_HALF) {
                             Text(

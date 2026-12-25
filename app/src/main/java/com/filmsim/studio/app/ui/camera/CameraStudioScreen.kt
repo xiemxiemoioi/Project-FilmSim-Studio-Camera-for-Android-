@@ -197,6 +197,7 @@ fun CameraStudioScreen(
             onCloseLutSheet = viewModel::closeLutDrawer,
             onEvChange = { ev -> viewModel.setEvOffset(ev, triggerHaptic = false) },
             onSelectMediaType = onSelectMediaType,
+            onCycleVideoQuality = viewModel::cycleVideoQuality,
             onSelectLens = viewModel::selectLens,
             onTapFocus = viewModel::tapToFocusInView,
             onClearFocusRing = viewModel::clearFocusRing,
@@ -393,7 +394,7 @@ fun CameraStudioScreen(
                 state = state,
                 onSetJpegQuality = viewModel::setJpegQuality,
                 onSelectVideoStabilizationMode = viewModel::setVideoStabilizationMode,
-                onGyroTimestampOffsetChange = viewModel::setGyroTimestampOffsetMs,
+                onSelectVideoQuality = viewModel::setVideoQuality,
                 onSelectShutterSoundMode = viewModel::setShutterSoundMode,
                 onImportCustomShutterAudio = {
                     customShutterAudioLauncher.launch(

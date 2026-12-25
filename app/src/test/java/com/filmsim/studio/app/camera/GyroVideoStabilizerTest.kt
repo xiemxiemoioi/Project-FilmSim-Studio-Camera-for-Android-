@@ -262,6 +262,11 @@ class GyroVideoStabilizerTest {
         assertIdentity3x3(mat)
     }
 
+    @Test
+    fun gyroTimestampOffset_isLockedTo15Milliseconds() {
+        assertEquals(15_000_000L, RealTimeGyroStabilizer.GYRO_TIMESTAMP_OFFSET_NS)
+    }
+
     private fun assertIdentity3x3(mat: FloatArray) {
         val expected = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
         for (i in 0 until 9) {

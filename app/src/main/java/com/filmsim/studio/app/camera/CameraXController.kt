@@ -34,6 +34,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -44,6 +45,7 @@ import com.filmsim.studio.app.data.FlashMode
 import com.filmsim.studio.app.data.FocusRingStatus
 import com.filmsim.studio.app.data.FocusTapState
 import com.filmsim.studio.app.data.LensStop
+import com.filmsim.studio.app.data.VideoQuality
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -122,6 +124,8 @@ class CameraXController(private val context: Context) {
     private val bindGeneration = AtomicLong(0L)
 
     @Volatile private var videoModeActive: Boolean = false
+    @Volatile private var requestedVideoQuality: VideoQuality = VideoQuality.FHD_60
+    @Volatile private var forceFhdFallbackForSession: Boolean = false
     @Volatile private var rebindScheduled: Boolean = false
 
     private val _sensorMetadata = MutableStateFlow(LiveSensorMetadata())
@@ -138,6 +142,9 @@ class CameraXController(private val context: Context) {
 
     private val _negotiatedFps = MutableStateFlow(60)
     val negotiatedFps: StateFlow<Int> = _negotiatedFps.asStateFlow()
+
+    private val _effectiveVideoConfig = MutableStateFlow(NegotiatedVideoConfig.defaultFhd60())
+    val effectiveVideoConfig: StateFlow<NegotiatedVideoConfig> = _effectiveVideoConfig.asStateFlow()
 
     private val _focusTapState = MutableStateFlow(FocusTapState())
     val focusTapState: StateFlow<FocusTapState> = _focusTapState.asStateFlow()
@@ -171,7 +178,17 @@ class CameraXController(private val context: Context) {
     fun setVideoCapturePriority(isVideoMode: Boolean) {
         if (videoModeActive == isVideoMode) return
         videoModeActive = isVideoMode
-        applyDynamicCamera2QualityAndFps()
+        forceFhdFallbackForSession = false
+        scheduleSafeRebind()
+    }
+
+    fun setVideoQuality(quality: VideoQuality) {
+        if (requestedVideoQuality == quality) return
+        requestedVideoQuality = quality
+        forceFhdFallbackForSession = false
+        if (videoModeActive) {
+            scheduleSafeRebind()
+        }
     }
 
     fun bindToSurfaceTexture(
@@ -283,29 +300,71 @@ class CameraXController(private val context: Context) {
 
         currentDisplayRotation = readDisplayRotation()
 
-        val preChars = lensManager.readCharacteristics(targetBackId)
-        val preSupportsAf = if (targetBackId != null) {
-            lensManager.supportsAutoFocus(targetBackId)
+        val activeCharsCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+            targetBackId ?: lensDiscovery.mainCamera?.cameraId
+        } else {
+            lensManager.findFrontCameraId()
+        }
+        val preChars = lensManager.readCharacteristics(activeCharsCameraId)
+        val preVideoCaps = lensManager.readVideoCapabilities(activeCharsCameraId)
+        val preSupportsAf = if (activeCharsCameraId != null) {
+            lensManager.supportsAutoFocus(activeCharsCameraId)
         } else {
             !isFrontCamera
         }
-        val preFpsRanges = preChars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            ?.map { it.lower to it.upper }
-            .orEmpty()
-        val preTargetFps = CameraLensManager.chooseSafeFpsRange(
-            fpsRanges = preFpsRanges,
-            isVideoMode = videoModeActive,
-            isUltraWide = isActiveLensUltraWide
-        )
+        val preFpsRanges = preVideoCaps.fpsRanges
 
-        val previewResSelector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(1920, 1080),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+        val negotiatedVideo = if (videoModeActive) {
+            if (forceFhdFallbackForSession) {
+                val safePair = CameraLensManager.chooseFpsRangeForTarget(preFpsRanges, 60)
+                NegotiatedVideoConfig.safeFhdFallback(requestedVideoQuality, safePair)
+            } else {
+                CameraLensManager.negotiateVideoConfig(
+                    requested = requestedVideoQuality,
+                    supportedSurfaceSizes = preVideoCaps.surfaceSizes,
+                    fpsRanges = preFpsRanges,
+                    minFrameDuration4kNs = preVideoCaps.minFrameDuration4kNs
                 )
+            }
+        } else {
+            null
+        }
+        if (negotiatedVideo != null) {
+            _effectiveVideoConfig.value = negotiatedVideo
+            _negotiatedFps.value = negotiatedVideo.effectiveFps
+        }
+
+        val preTargetFps = if (negotiatedVideo != null) {
+            Range(negotiatedVideo.targetFpsRange.first, negotiatedVideo.targetFpsRange.second)
+        } else {
+            CameraLensManager.chooseSafeFpsRange(
+                fpsRanges = preFpsRanges,
+                isVideoMode = false,
+                isUltraWide = isActiveLensUltraWide
             )
-            .build()
+        }
+
+        val previewResSelector = if (negotiatedVideo != null) {
+            // Video Mode: Request TRUE native 16:9 3840x2160 (4K) or 1920x1080 (FHD) SurfaceTexture stream
+            ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(negotiatedVideo.previewWidth, negotiatedVideo.previewHeight),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                    )
+                )
+                .build()
+        } else {
+            ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(1920, 1080),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+        }
 
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(previewResSelector)
@@ -378,6 +437,20 @@ class CameraXController(private val context: Context) {
             val res = request.resolution
             runCatching { st.setDefaultBufferSize(res.width, res.height) }
 
+            // Reconcile actual delivered SurfaceTexture resolution with negotiated 4K status
+            if (videoModeActive) {
+                val currentCfg = _effectiveVideoConfig.value
+                val maxEdge = maxOf(res.width, res.height)
+                if (currentCfg.effectiveQuality.is4k && maxEdge < 3000) {
+                    val downgraded = NegotiatedVideoConfig.safeFhdFallback(
+                        requested = currentCfg.requestedQuality,
+                        fpsRange = currentCfg.targetFpsRange
+                    )
+                    _effectiveVideoConfig.value = downgraded
+                    _negotiatedFps.value = downgraded.effectiveFps
+                }
+            }
+
             request.setTransformationInfoListener(mainExecutor) { info ->
                 if (generation != bindGeneration.get()) return@setTransformationInfoListener
                 currentDisplayRotation = readDisplayRotation()
@@ -418,66 +491,71 @@ class CameraXController(private val context: Context) {
             }
         }
 
-        // Zero-Shutter-Lag (ZSL) ring buffer when supported by sensor HAL, else MINIMIZE_LATENCY.
-        // Eliminates the 0.6s-1.8s multi-frame MFNR shutter delay that misses fast moments!
-        val preCaps = preChars?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-        val supportsPrivateReprocessing = preCaps?.contains(
-            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING
-        ) == true
-        val cxCaptureMode = when (activeCaptureMode) {
-            CaptureMode.FAST, CaptureMode.STANDARD -> {
-                if (supportsPrivateReprocessing) {
-                    ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-                } else {
+        // In VIDEO mode, bind ONLY the dedicated 16:9 4K/FHD Preview stream (zero ImageCapture stream
+        // contention on Camera2 HAL -> unlocks true native 3840x2160 @ 60fps on Snapdragon 888+!).
+        val capture: ImageCapture? = if (videoModeActive) {
+            null
+        } else {
+            val preCaps = preChars?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            val supportsPrivateReprocessing = preCaps?.contains(
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING
+            ) == true
+            val cxCaptureMode = when (activeCaptureMode) {
+                CaptureMode.FAST, CaptureMode.STANDARD -> {
+                    if (supportsPrivateReprocessing) {
+                        ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+                    } else {
+                        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                    }
+                }
+                CaptureMode.HQ, CaptureMode.HQ_RAW, CaptureMode.UP -> {
                     ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
                 }
             }
-            CaptureMode.HQ, CaptureMode.HQ_RAW, CaptureMode.UP -> {
-                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-            }
-        }
 
-        // Request native 12MP-16MP binned still output (e.g., 4032x3024 / 4608x3456 on IMX686)
-        // instead of slow unbinned 64MP full-remosaic readout -> 4x faster capture & richer dynamic range!
-        val stillResSelector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(4032, 3024),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+            // Request native 12MP-16MP binned still output (e.g., 4032x3024 / 4608x3456 on IMX686)
+            // instead of slow unbinned 64MP full-remosaic readout -> 4x faster capture & richer dynamic range!
+            val stillResSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(4032, 3024),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
                 )
-            )
-            .build()
+                .build()
 
-        val captureBuilder = ImageCapture.Builder()
-            .setCaptureMode(cxCaptureMode)
-            .setResolutionSelector(stillResSelector)
-            .setFlashMode(mapFlashMode(flashMode))
-            .setTargetRotation(currentDisplayRotation)
+            val captureBuilder = ImageCapture.Builder()
+                .setCaptureMode(cxCaptureMode)
+                .setResolutionSelector(stillResSelector)
+                .setFlashMode(mapFlashMode(flashMode))
+                .setTargetRotation(currentDisplayRotation)
 
-        val captureExtender = Camera2Interop.Extender(captureBuilder)
-        if (preSupportsAf) {
+            val captureExtender = Camera2Interop.Extender(captureBuilder)
+            if (preSupportsAf) {
+                captureExtender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
+            }
             captureExtender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AF_MODE,
-                CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                CaptureRequest.EDGE_MODE,
+                CaptureRequest.EDGE_MODE_OFF
             )
+            captureExtender.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                CaptureRequest.NOISE_REDUCTION_MODE_FAST
+            )
+            captureBuilder.build()
         }
-        captureExtender.setCaptureRequestOption(
-            CaptureRequest.EDGE_MODE,
-            CaptureRequest.EDGE_MODE_OFF
-        )
-        // FAST noise reduction on still frames avoids 400ms+ multi-pass DSP stalls while our
-        // GPU edge-preserving bilateral filter keeps final output silky smooth.
-        captureExtender.setCaptureRequestOption(
-            CaptureRequest.NOISE_REDUCTION_MODE,
-            CaptureRequest.NOISE_REDUCTION_MODE_FAST
-        )
-        val capture = captureBuilder.build()
         imageCapture = capture
 
         runCatching {
             provider.unbindAll()
-            // Lean 2-stream bind (Preview + ImageCapture only): maximum 60fps headroom & minimum battery draw!
-            val camera = provider.bindToLifecycle(owner, selector, preview, capture)
+            val camera = if (capture != null) {
+                provider.bindToLifecycle(owner, selector, preview, capture)
+            } else {
+                provider.bindToLifecycle(owner, selector, preview)
+            }
             boundCamera = camera
             inspectPhysicalLensesAndCapabilities(camera)
             _sensorMetadata.value = _sensorMetadata.value.copy(isLiveActive = true)
@@ -488,11 +566,16 @@ class CameraXController(private val context: Context) {
             applyDynamicCamera2QualityAndFps()
             _focusTapState.value = FocusTapState(status = FocusRingStatus.IDLE)
         }.onFailure { err ->
-            Log.e(TAG, "Failed binding CameraX use cases (cameraId=$targetBackId): ${err.message}")
-            if (isActiveLensUltraWide && lensFacing == CameraSelector.LENS_FACING_BACK) {
+            Log.e(TAG, "Failed binding CameraX use cases (cameraId=$activeCharsCameraId, video=$videoModeActive): ${err.message}")
+            if (videoModeActive && !forceFhdFallbackForSession && negotiatedVideo?.effectiveQuality?.is4k == true) {
+                // Soft fallback from 4K to FHD on exotic HAL failure (never crash or black-screen)
+                forceFhdFallbackForSession = true
+                scheduleSafeRebind()
+            } else if (isActiveLensUltraWide && lensFacing == CameraSelector.LENS_FACING_BACK) {
                 isActiveLensUltraWide = false
                 activeBackCameraId = lensDiscovery.mainCamera?.cameraId
                 _activeZoomRatio.value = 1.0f
+                forceFhdFallbackForSession = false
                 scheduleSafeRebind()
             } else {
                 _sensorMetadata.value = _sensorMetadata.value.copy(isLiveActive = false)
@@ -521,11 +604,20 @@ class CameraXController(private val context: Context) {
             val supportedFpsPairs = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?.map { it.lower to it.upper }
                 .orEmpty()
-            val bestFpsRange = CameraLensManager.chooseSafeFpsRange(
-                fpsRanges = supportedFpsPairs,
-                isVideoMode = videoModeActive,
-                isUltraWide = isActiveLensUltraWide
-            )
+            val bestFpsRange = if (videoModeActive) {
+                val cfg = _effectiveVideoConfig.value
+                val validated = CameraLensManager.chooseFpsRangeForTarget(
+                    fpsRanges = supportedFpsPairs,
+                    targetFps = cfg.effectiveFps
+                )
+                Range(validated.first, validated.second)
+            } else {
+                CameraLensManager.chooseSafeFpsRange(
+                    fpsRanges = supportedFpsPairs,
+                    isVideoMode = false,
+                    isUltraWide = isActiveLensUltraWide
+                )
+            }
             _negotiatedFps.value = if (bestFpsRange.upper >= 55) 60 else bestFpsRange.upper.coerceIn(24, 60)
 
             val c2Control = Camera2CameraControl.from(cam.cameraControl)
@@ -550,7 +642,7 @@ class CameraXController(private val context: Context) {
             }
 
             // Explicitly keep Camera2 HAL Video EIS OFF so OpenGL ES 3.0 Gyro-EIS handles stabilization cleanly
-            // without HAL cropping conflicts or double-compensation at 1080p 60fps.
+            // without HAL cropping conflicts or double-compensation at FHD/4K 60fps.
             val videoStabModes = chars?.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             val hardwareEisMode = if (videoStabModes?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true) {
                 CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
@@ -576,7 +668,8 @@ class CameraXController(private val context: Context) {
             Log.d(
                 TAG,
                 "Camera2 configured id=$cameraId uw=$isActiveLensUltraWide af=$activeLensSupportsAf " +
-                    "video=$videoModeActive halEis=$hardwareEisMode fps=$bestFpsRange"
+                    "video=$videoModeActive quality=${_effectiveVideoConfig.value.effectiveBadge} " +
+                    "halEis=$hardwareEisMode fps=$bestFpsRange"
             )
         }.onFailure { err ->
             Log.w(TAG, "Dynamic Camera2 quality/FPS options partially unsupported: ${err.message}")
@@ -669,6 +762,7 @@ class CameraXController(private val context: Context) {
 
         if (requiresRebind) {
             activeBackCameraId = targetId
+            forceFhdFallbackForSession = false
             scheduleSafeRebind()
         } else {
             applyOpticalZoomForCurrentLens()
@@ -689,6 +783,7 @@ class CameraXController(private val context: Context) {
         if (isActiveLensUltraWide && ratio >= 0.95f && lensFacing == CameraSelector.LENS_FACING_BACK) {
             isActiveLensUltraWide = false
             activeBackCameraId = lensDiscovery.mainCamera?.cameraId
+            forceFhdFallbackForSession = false
             _activeZoomRatio.value = ratio
             scheduleSafeRebind()
             return
@@ -709,6 +804,7 @@ class CameraXController(private val context: Context) {
             CameraSelector.LENS_FACING_BACK
         }
         isActiveLensUltraWide = false
+        forceFhdFallbackForSession = false
         if (lensFacing == CameraSelector.LENS_FACING_BACK) {
             activeBackCameraId = lensDiscovery.mainCamera?.cameraId
         }

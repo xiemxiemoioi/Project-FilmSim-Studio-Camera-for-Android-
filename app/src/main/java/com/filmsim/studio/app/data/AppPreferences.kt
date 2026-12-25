@@ -58,7 +58,7 @@ class AppPreferences(private val context: Context) {
         val CUSTOM_SHUTTER_AUDIO_PATH = stringPreferencesKey("custom_shutter_audio_path")
         val CUSTOM_SHUTTER_AUDIO_NAME = stringPreferencesKey("custom_shutter_audio_name")
         val VIDEO_STABILIZATION_MODE = stringPreferencesKey("video_stabilization_mode")
-        val GYRO_TIMESTAMP_OFFSET_MS = intPreferencesKey("gyro_timestamp_offset_ms")
+        val VIDEO_QUALITY = stringPreferencesKey("video_quality")
     }
 
     val settingsFlow: Flow<AppSettings> = context.filmSimDataStore.data.map { prefs ->
@@ -123,7 +123,9 @@ class AppPreferences(private val context: Context) {
             videoStabilizationMode = prefs[Keys.VIDEO_STABILIZATION_MODE]
                 ?.let { runCatching { VideoStabilizationMode.valueOf(it) }.getOrNull() }
                 ?: VideoStabilizationMode.STANDARD,
-            gyroTimestampOffsetMs = (prefs[Keys.GYRO_TIMESTAMP_OFFSET_MS] ?: 18).coerceIn(-40, 40)
+            videoQuality = prefs[Keys.VIDEO_QUALITY]
+                ?.let { runCatching { VideoQuality.valueOf(it) }.getOrNull() }
+                ?: VideoQuality.FHD_60
         )
     }
 
@@ -301,7 +303,7 @@ class AppPreferences(private val context: Context) {
             it[Keys.SHUTTER_SOUND_ENABLED] = true
             it[Keys.SHUTTER_SOUND_MODE] = ShutterSoundMode.NIKON_MECHANICAL.name
             it[Keys.VIDEO_STABILIZATION_MODE] = VideoStabilizationMode.STANDARD.name
-            it[Keys.GYRO_TIMESTAMP_OFFSET_MS] = 18
+            it[Keys.VIDEO_QUALITY] = VideoQuality.FHD_60.name
         }
     }
 
@@ -309,8 +311,8 @@ class AppPreferences(private val context: Context) {
         context.filmSimDataStore.edit { it[Keys.VIDEO_STABILIZATION_MODE] = mode.name }
     }
 
-    suspend fun setGyroTimestampOffsetMs(offsetMs: Int) {
-        context.filmSimDataStore.edit { it[Keys.GYRO_TIMESTAMP_OFFSET_MS] = offsetMs.coerceIn(-40, 40) }
+    suspend fun setVideoQuality(quality: VideoQuality) {
+        context.filmSimDataStore.edit { it[Keys.VIDEO_QUALITY] = quality.name }
     }
 
     suspend fun setWbKelvin(enabled: Boolean, kelvin: Int) {

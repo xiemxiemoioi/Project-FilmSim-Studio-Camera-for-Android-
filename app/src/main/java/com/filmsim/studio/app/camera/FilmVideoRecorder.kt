@@ -11,6 +11,7 @@ import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.util.Log
 import android.view.Surface
+import com.filmsim.studio.app.data.VideoQuality
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,10 +26,18 @@ data class RecordedVideoOutput(
     val height: Int
 )
 
+data class VideoCodecCandidate(
+    val mimeType: String,
+    val fps: Int,
+    val bitrateBps: Int,
+    val profile: Int,
+    val level: Int
+)
+
 /**
- * Hardware-accelerated MP4 (H.264/AVC + optional AAC-LC) recorder fed directly
- * from FilmGlEngine's EGL14 Surface so every video frame carries the exact live
- * Fujifilm simulation, Nikon .NP3 / .cube / .3dl 3D LUT, EV, and Tone Pad look.
+ * Hardware-accelerated MP4 (H.265/HEVC for 4K, H.264/AVC for FHD + fallback, plus optional AAC-LC)
+ * recorder fed directly from FilmGlEngine's EGL14 Surface so every video frame carries the exact live
+ * Fujifilm simulation, Nikon .NP3 / .cube / .3dl 3D LUT, EV, 2D WB Shift, and Real-Time Gyro-EIS look.
  *
  * Zero third-party dependencies — 100% Android MediaCodec + MediaMuxer + AudioRecord,
  * fully compliant with Google Play 16KB page size and Creator Program policies.
@@ -38,7 +47,8 @@ class FilmVideoRecorder(
     val width: Int = 1920,
     val height: Int = 1080,
     private val withAudio: Boolean,
-    private val fps: Int = 60
+    private val fps: Int = 60,
+    private val videoQuality: VideoQuality = VideoQuality.FHD_60
 ) {
     private val alignedWidth = (width / 16).coerceAtLeast(16) * 16
     private val alignedHeight = (height / 16).coerceAtLeast(16) * 16
@@ -79,8 +89,7 @@ class FilmVideoRecorder(
 
     fun start(): Result<Surface> = runCatching {
         val targetFps = fps.coerceIn(24, 60)
-        val bitrate = computeVideoBitrate(alignedWidth, alignedHeight, targetFps)
-        val vCodec = configureVideoEncoderWithFallback(alignedWidth, alignedHeight, targetFps, bitrate)
+        val vCodec = configureVideoEncoderWithFallback(alignedWidth, alignedHeight, targetFps, videoQuality)
         val surface = vCodec.createInputSurface()
         vCodec.start()
         videoEncoder = vCodec
@@ -410,56 +419,118 @@ class FilmVideoRecorder(
         w: Int,
         h: Int,
         targetFps: Int,
-        bitrate: Int
+        quality: VideoQuality
     ): MediaCodec {
-        val candidates = listOf(
-            Triple(targetFps, bitrate, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh),
-            Triple(targetFps, (bitrate * 0.85f).toInt(), -1),
-            Triple(30, 14_000_000, -1)
+        val candidates = buildCodecCandidates(
+            quality = quality,
+            width = w,
+            height = h,
+            targetFps = targetFps
         )
         var lastError: Throwable? = null
-        for ((candFps, candBitrate, profile) in candidates) {
-            val codec = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull()
+        for (cand in candidates) {
+            val codec = runCatching { MediaCodec.createEncoderByType(cand.mimeType) }.getOrNull()
                 ?: continue
-            val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            val fmt = MediaFormat.createVideoFormat(cand.mimeType, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, candBitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, candFps)
-                setInteger(MediaFormat.KEY_CAPTURE_RATE, candFps)
+                setInteger(MediaFormat.KEY_BIT_RATE, cand.bitrateBps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, cand.fps)
+                setInteger(MediaFormat.KEY_CAPTURE_RATE, cand.fps)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, cand.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setInteger(MediaFormat.KEY_PRIORITY, 0) // real-time encoding priority
-                if (profile > 0) {
-                    setInteger(MediaFormat.KEY_PROFILE, profile)
-                    setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42)
+                if (cand.profile > 0) {
+                    setInteger(MediaFormat.KEY_PROFILE, cand.profile)
+                }
+                if (cand.level > 0) {
+                    setInteger(MediaFormat.KEY_LEVEL, cand.level)
                 }
             }
             val ok = runCatching {
                 codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
             if (ok.isSuccess) {
-                Log.d(TAG, "Configured H.264 encoder ${w}x${h} @ ${candFps}fps, ${candBitrate / 1_000_000}Mbps")
+                Log.d(
+                    TAG,
+                    "Configured ${cand.mimeType} encoder ${w}x${h} @ ${cand.fps}fps, ${cand.bitrateBps / 1_000_000}Mbps"
+                )
                 return codec
             } else {
                 lastError = ok.exceptionOrNull()
                 runCatching { codec.release() }
             }
         }
-        throw IllegalStateException("Unable to configure H.264 encoder: ${lastError?.message}", lastError)
-    }
-
-    private fun computeVideoBitrate(w: Int, h: Int, targetFps: Int): Int {
-        val pixels = w.toLong() * h.toLong()
-        val is60 = targetFps >= 50
-        return when {
-            pixels >= 1920L * 1080L -> if (is60) 20_000_000 else 16_000_000
-            pixels >= 1280L * 960L -> if (is60) 18_000_000 else 13_000_000
-            else -> if (is60) 14_000_000 else 10_000_000
-        }
+        throw IllegalStateException("Unable to configure video encoder: ${lastError?.message}", lastError)
     }
 
     companion object {
         private const val TAG = "FilmVideoRecorder"
         private const val AUDIO_SAMPLE_RATE = 44100
         private const val AUDIO_BITRATE = 160_000
+        private const val MIME_HEVC = "video/hevc"
+        private const val MIME_AVC = "video/avc"
+        private const val PROFILE_HEVC_MAIN = 0x01 // MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+        private const val PROFILE_AVC_HIGH = 0x08  // MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+        private const val LEVEL_AVC_42 = 0x2000    // MediaCodecInfo.CodecProfileLevel.AVCLevel42
+        private const val LEVEL_AVC_51 = 0x10000   // MediaCodecInfo.CodecProfileLevel.AVCLevel51
+        private const val LEVEL_AVC_52 = 0x20000   // MediaCodecInfo.CodecProfileLevel.AVCLevel52
+
+        fun computeVideoBitrate(
+            quality: VideoQuality,
+            w: Int,
+            h: Int,
+            targetFps: Int
+        ): Int {
+            val pixels = w.toLong() * h.toLong()
+            val is60 = targetFps >= 50
+            val isUhdFrame = quality.is4k && pixels >= 3_000_000L
+            return when {
+                isUhdFrame && is60 -> {
+                    val ratio = (pixels.toDouble() / (3840.0 * 2160.0)).coerceIn(0.65, 1.0)
+                    (VideoQuality.UHD_60.bitrateBps * ratio).toInt().coerceAtLeast(45_000_000)
+                }
+                isUhdFrame -> {
+                    val ratio = (pixels.toDouble() / (3840.0 * 2160.0)).coerceIn(0.65, 1.0)
+                    (VideoQuality.UHD_30.bitrateBps * ratio).toInt().coerceAtLeast(30_000_000)
+                }
+                pixels >= 1920L * 1080L -> if (is60) VideoQuality.FHD_60.bitrateBps else 16_000_000
+                pixels >= 1280L * 960L -> if (is60) 18_000_000 else 13_000_000
+                else -> if (is60) 14_000_000 else 10_000_000
+            }
+        }
+
+        /**
+         * Builds the ordered hardware encoder candidate chain:
+         * - 4K 60fps: H.265/HEVC Main (65 Mbps) -> HEVC generic -> H.264 High L5.2 -> H.264 generic -> 30fps safe
+         * - 4K 30fps: H.265/HEVC Main (42 Mbps) -> HEVC generic -> H.264 High L5.1 -> H.264 generic
+         * - FHD 60fps: H.264 High L4.2 (20 Mbps) -> H.264 generic -> 30fps safe
+         */
+        fun buildCodecCandidates(
+            quality: VideoQuality,
+            width: Int,
+            height: Int,
+            targetFps: Int
+        ): List<VideoCodecCandidate> {
+            val clampedFps = targetFps.coerceIn(24, 60)
+            val bitrate = computeVideoBitrate(quality, width, height, clampedFps)
+            return if (quality.preferHevc) {
+                val avcLevel = if (clampedFps >= 50) LEVEL_AVC_52 else LEVEL_AVC_51
+                buildList {
+                    add(VideoCodecCandidate(MIME_HEVC, clampedFps, bitrate, PROFILE_HEVC_MAIN, -1))
+                    add(VideoCodecCandidate(MIME_HEVC, clampedFps, (bitrate * 0.90f).toInt(), -1, -1))
+                    add(VideoCodecCandidate(MIME_AVC, clampedFps, bitrate, PROFILE_AVC_HIGH, avcLevel))
+                    add(VideoCodecCandidate(MIME_AVC, clampedFps, (bitrate * 0.85f).toInt(), -1, -1))
+                    if (clampedFps > 30) {
+                        add(VideoCodecCandidate(MIME_AVC, 30, 28_000_000, -1, -1))
+                    }
+                }
+            } else {
+                listOf(
+                    VideoCodecCandidate(MIME_AVC, clampedFps, bitrate, PROFILE_AVC_HIGH, LEVEL_AVC_42),
+                    VideoCodecCandidate(MIME_AVC, clampedFps, (bitrate * 0.85f).toInt(), -1, -1),
+                    VideoCodecCandidate(MIME_AVC, 30, 14_000_000, -1, -1)
+                )
+            }
+        }
     }
 }

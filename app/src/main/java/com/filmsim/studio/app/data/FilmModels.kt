@@ -64,6 +64,28 @@ enum class VideoStabilizationMode(val cropScale: Float, val hudBadge: String) {
     SUPER_STEADY(1.28f, "EIS+")
 }
 
+enum class VideoQuality(
+    val shortBadge: String,
+    val width: Int,
+    val height: Int,
+    val targetFps: Int,
+    val preferHevc: Boolean,
+    val bitrateBps: Int
+) {
+    FHD_60("FHD 60", 1920, 1080, 60, false, 20_000_000),
+    UHD_30("4K 30", 3840, 2160, 30, true, 42_000_000),
+    UHD_60("4K 60", 3840, 2160, 60, true, 65_000_000);
+
+    val is4k: Boolean get() = width >= 3840
+    val resolutionLabel: String get() = if (is4k) "4K" else "1080p"
+
+    fun next(): VideoQuality = when (this) {
+        FHD_60 -> UHD_30
+        UHD_30 -> UHD_60
+        UHD_60 -> FHD_60
+    }
+}
+
 enum class ColorAdjustParam {
     KELVIN,
     CONTRAST,
@@ -313,5 +335,5 @@ data class AppSettings(
     val customShutterAudioPath: String = "",
     val customShutterAudioName: String = "",
     val videoStabilizationMode: VideoStabilizationMode = VideoStabilizationMode.STANDARD,
-    val gyroTimestampOffsetMs: Int = 18
+    val videoQuality: VideoQuality = VideoQuality.FHD_60
 )

@@ -2,6 +2,7 @@ package com.filmsim.studio.app.camera
 
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
@@ -12,6 +13,62 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import com.filmsim.studio.app.data.LensStop
+import com.filmsim.studio.app.data.VideoQuality
+
+data class CameraVideoCapabilities(
+    val surfaceSizes: List<Pair<Int, Int>> = emptyList(),
+    val fpsRanges: List<Pair<Int, Int>> = emptyList(),
+    val minFrameDuration4kNs: Long = 0L
+)
+
+data class NegotiatedVideoConfig(
+    val requestedQuality: VideoQuality,
+    val effectiveQuality: VideoQuality,
+    val previewWidth: Int,
+    val previewHeight: Int,
+    val targetFpsRange: Pair<Int, Int>,
+    val effectiveFps: Int,
+    val wasDowngraded: Boolean
+) {
+    val effectiveBadge: String
+        get() = when {
+            effectiveQuality.is4k && effectiveFps >= 55 -> VideoQuality.UHD_60.shortBadge
+            effectiveQuality.is4k -> VideoQuality.UHD_30.shortBadge
+            effectiveFps >= 55 -> VideoQuality.FHD_60.shortBadge
+            else -> "FHD 30"
+        }
+
+    val resolutionLabel: String
+        get() = effectiveQuality.resolutionLabel
+
+    companion object {
+        fun defaultFhd60(): NegotiatedVideoConfig = NegotiatedVideoConfig(
+            requestedQuality = VideoQuality.FHD_60,
+            effectiveQuality = VideoQuality.FHD_60,
+            previewWidth = 1920,
+            previewHeight = 1080,
+            targetFpsRange = 60 to 60,
+            effectiveFps = 60,
+            wasDowngraded = false
+        )
+
+        fun safeFhdFallback(
+            requested: VideoQuality,
+            fpsRange: Pair<Int, Int>
+        ): NegotiatedVideoConfig {
+            val effFps = if (fpsRange.second >= 55) 60 else fpsRange.second.coerceIn(24, 30)
+            return NegotiatedVideoConfig(
+                requestedQuality = requested,
+                effectiveQuality = VideoQuality.FHD_60,
+                previewWidth = 1920,
+                previewHeight = 1080,
+                targetFpsRange = fpsRange,
+                effectiveFps = effFps,
+                wasDowngraded = requested.is4k || (requested.targetFps >= 60 && effFps < 55)
+            )
+        }
+    }
+}
 
 /**
  * Hardware optical capabilities snapshot for a single Camera2 rear camera ID.
@@ -131,6 +188,45 @@ class CameraLensManager(private val context: Context) {
         if (cameraId.isNullOrBlank()) return null
         val camManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
         return runCatching { camManager.getCameraCharacteristics(cameraId) }.getOrNull()
+    }
+
+    fun findFrontCameraId(): String? {
+        val camManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
+        return runCatching {
+            camManager.cameraIdList.firstOrNull { id ->
+                val chars = runCatching { camManager.getCameraCharacteristics(id) }.getOrNull()
+                chars?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Reads real hardware SurfaceTexture output sizes, 4K min frame duration, and AE FPS ranges
+     * from Camera2 characteristics for the active camera ID (1x Main, 0.6x Ultrawide, or Front).
+     */
+    fun readVideoCapabilities(cameraId: String?): CameraVideoCapabilities {
+        val chars = readCharacteristics(cameraId) ?: return CameraVideoCapabilities()
+        val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val outputSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
+        val surfacePairs = outputSizes.map { it.width to it.height }
+        val uhdSize = outputSizes.firstOrNull { size ->
+            (size.width >= 3840 && size.height >= 2160) || (size.width >= 2160 && size.height >= 3840)
+        }
+        val minDur4k = if (streamMap != null && uhdSize != null) {
+            runCatching {
+                streamMap.getOutputMinFrameDuration(SurfaceTexture::class.java, uhdSize)
+            }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { it.lower to it.upper }
+            .orEmpty()
+        return CameraVideoCapabilities(
+            surfaceSizes = surfacePairs,
+            fpsRanges = fpsRanges,
+            minFrameDuration4kNs = minDur4k
+        )
     }
 
     fun supportsAutoFocus(cameraId: String?): Boolean {
@@ -336,6 +432,169 @@ class CameraLensManager(private val context: Context) {
             return valid.filter { it.second == maxUpper }
                 .maxByOrNull { it.first }
                 ?: (30 to 30)
+        }
+
+        /**
+         * Chooses the closest hardware-supported FPS range matching [targetFps] (e.g., exact [60, 60]
+         * for 60fps video or exact [30, 30] for 4K 30fps video).
+         */
+        fun chooseFpsRangeForTarget(
+            fpsRanges: List<Pair<Int, Int>>,
+            targetFps: Int
+        ): Pair<Int, Int> {
+            if (fpsRanges.isEmpty()) {
+                return if (targetFps >= 55) 60 to 60 else 30 to 30
+            }
+            val valid = fpsRanges.filter { it.first > 0 && it.second >= it.first && it.second <= 60 }
+                .ifEmpty { fpsRanges }
+
+            if (targetFps >= 55) {
+                valid.firstOrNull { it.first == 60 && it.second == 60 }?.let { return it }
+                valid.filter { it.second >= 58 }
+                    .maxByOrNull { it.first }
+                    ?.let { return it }
+            } else {
+                valid.firstOrNull { it.first == 30 && it.second == 30 }?.let { return it }
+                valid.filter { it.second == 30 }
+                    .maxByOrNull { it.first }
+                    ?.let { return it }
+            }
+
+            val maxUpper = valid.maxOf { it.second }
+            return valid.filter { it.second == maxUpper }
+                .maxByOrNull { it.first }
+                ?: (30 to 30)
+        }
+
+        /**
+         * Pure-Kotlin video pipeline negotiator across Main (1x IMX686), Ultrawide (0.6x 13MP),
+         * and Front cameras. Checks real SurfaceTexture output sizes, 4K minimum frame duration,
+         * and AE FPS ranges, smoothly downgrading `4K 60 -> 4K 30 -> FHD 60 -> FHD 30` when
+         * an auxiliary sensor does not support the requested tier (zero crashes or black screens).
+         */
+        fun negotiateVideoConfig(
+            requested: VideoQuality,
+            supportedSurfaceSizes: List<Pair<Int, Int>>,
+            fpsRanges: List<Pair<Int, Int>>,
+            minFrameDuration4kNs: Long = 0L
+        ): NegotiatedVideoConfig {
+            val supports4k = supportedSurfaceSizes.any { (w, h) ->
+                (w >= 3840 && h >= 2160) || (w >= 2160 && h >= 3840)
+            }
+            val supports60FpsRange = fpsRanges.any { it.second >= 58 }
+            // 60fps = 16.67ms/frame; allow up to 20ms margin for sensor readout rounding, while 30fps sensors report ~33.3ms
+            val supports4k60Duration = minFrameDuration4kNs <= 0L || minFrameDuration4kNs <= 20_000_000L
+            val supports4k60 = supports4k && supports60FpsRange && supports4k60Duration
+
+            return when (requested) {
+                VideoQuality.UHD_60 -> when {
+                    supports4k60 -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 60)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.UHD_60,
+                            previewWidth = 3840,
+                            previewHeight = 2160,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = if (fpsRange.second >= 55) 60 else fpsRange.second.coerceIn(24, 60),
+                            wasDowngraded = false
+                        )
+                    }
+                    supports4k -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 30)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.UHD_30,
+                            previewWidth = 3840,
+                            previewHeight = 2160,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = fpsRange.second.coerceIn(24, 30),
+                            wasDowngraded = true
+                        )
+                    }
+                    supports60FpsRange -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 60)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.FHD_60,
+                            previewWidth = 1920,
+                            previewHeight = 1080,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = 60,
+                            wasDowngraded = true
+                        )
+                    }
+                    else -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 30)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.FHD_60,
+                            previewWidth = 1920,
+                            previewHeight = 1080,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = fpsRange.second.coerceIn(24, 30),
+                            wasDowngraded = true
+                        )
+                    }
+                }
+
+                VideoQuality.UHD_30 -> when {
+                    supports4k -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 30)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.UHD_30,
+                            previewWidth = 3840,
+                            previewHeight = 2160,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = fpsRange.second.coerceIn(24, 30),
+                            wasDowngraded = false
+                        )
+                    }
+                    supports60FpsRange -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 60)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.FHD_60,
+                            previewWidth = 1920,
+                            previewHeight = 1080,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = 60,
+                            wasDowngraded = true
+                        )
+                    }
+                    else -> {
+                        val fpsRange = chooseFpsRangeForTarget(fpsRanges, 30)
+                        NegotiatedVideoConfig(
+                            requestedQuality = requested,
+                            effectiveQuality = VideoQuality.FHD_60,
+                            previewWidth = 1920,
+                            previewHeight = 1080,
+                            targetFpsRange = fpsRange,
+                            effectiveFps = fpsRange.second.coerceIn(24, 30),
+                            wasDowngraded = true
+                        )
+                    }
+                }
+
+                VideoQuality.FHD_60 -> {
+                    val fpsRange = if (supports60FpsRange) {
+                        chooseFpsRangeForTarget(fpsRanges, 60)
+                    } else {
+                        chooseFpsRangeForTarget(fpsRanges, 30)
+                    }
+                    val effFps = if (fpsRange.second >= 55) 60 else fpsRange.second.coerceIn(24, 30)
+                    NegotiatedVideoConfig(
+                        requestedQuality = requested,
+                        effectiveQuality = VideoQuality.FHD_60,
+                        previewWidth = 1920,
+                        previewHeight = 1080,
+                        targetFpsRange = fpsRange,
+                        effectiveFps = effFps,
+                        wasDowngraded = effFps < 55
+                    )
+                }
+            }
         }
 
         /**
