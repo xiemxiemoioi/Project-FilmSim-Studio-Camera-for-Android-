@@ -2,6 +2,7 @@ package com.filmsim.studio.app.ui.camera
 
 import android.Manifest
 import android.app.Application
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
@@ -13,6 +14,8 @@ import androidx.lifecycle.viewModelScope
 import com.filmsim.studio.app.camera.CameraXController
 import com.filmsim.studio.app.camera.DeviceTelemetry
 import com.filmsim.studio.app.camera.FilmVideoRecorder
+import com.filmsim.studio.app.camera.GalleryMediaListUtils
+import com.filmsim.studio.app.camera.MediaDeleteResult
 import com.filmsim.studio.app.camera.MediaStoreSaver
 import com.filmsim.studio.app.camera.NikonShutterAudioEngine
 import com.filmsim.studio.app.data.AppDestination
@@ -64,6 +67,18 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
+enum class GalleryViewMode {
+    CLOSED,
+    FULLSCREEN,
+    GRID
+}
+
+data class PendingDeleteConsent(
+    val photo: CapturedPhoto,
+    val pageIndex: Int,
+    val intentSender: IntentSender
+)
+
 data class FilmSimUiState(
     val destination: AppDestination = AppDestination.CAMERA,
     val showLaunchZIntro: Boolean = true,
@@ -93,7 +108,9 @@ data class FilmSimUiState(
     val isCameraPoweredOn: Boolean = true,
     val isCameraBooting: Boolean = false,
     val winderRotationCount: Int = 0,
-    val showGallerySheet: Boolean = false,
+    val galleryViewMode: GalleryViewMode = GalleryViewMode.CLOSED,
+    val galleryInitialIndex: Int = 0,
+    val pendingDeleteConsent: PendingDeleteConsent? = null,
     val showSettingsDialog: Boolean = false,
     val showManageColorsDialog: Boolean = false,
     val showChangelogDialog: Boolean = false,
@@ -107,6 +124,8 @@ data class FilmSimUiState(
     val isRecordingAudioActive: Boolean = false,
     val statusBannerMessage: String? = null
 ) {
+    val showGallerySheet: Boolean
+        get() = galleryViewMode != GalleryViewMode.CLOSED
     val visibleBuiltInPresets: List<FilmPreset>
         get() = FilmPresets.builtInPresets.filterNot { it.id in settings.hiddenDefaultPresetIds }
 
@@ -153,6 +172,7 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
     private var presetLoadJob: Job? = null
     private val recordingTransitioning = AtomicBoolean(false)
     private val backgroundLutPreloadStarted = AtomicBoolean(false)
+    private val recentlyDeletedUris: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     // Dedicated EGL14 + TextureView render engine (replaces GLSurfaceView completely)
     val glEngine: FilmGlEngine = FilmGlEngine(appContext) { surfaceTexture ->
@@ -235,8 +255,13 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             val photos = mediaStoreSaver.loadRecentStudioPhotos()
             val hw = deviceTelemetry.readHardwareSnapshot()
             _uiState.update { state ->
+                val merged = GalleryMediaListUtils.mergeNewestFirst(
+                    inMemory = state.recentPhotos,
+                    fromMediaStore = photos,
+                    deletedUris = recentlyDeletedUris.toSet()
+                )
                 state.copy(
-                    recentPhotos = photos,
+                    recentPhotos = merged,
                     telemetry = state.telemetry.copy(
                         batteryPercent = hw.batteryPercent,
                         batteryTempC = hw.batteryTempC,
@@ -1147,14 +1172,152 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { preferences.reloadRoll(capacity) }
     }
 
-    fun setGallerySheetVisible(visible: Boolean) {
-        _uiState.update { it.copy(showGallerySheet = visible) }
-        if (visible) {
-            viewModelScope.launch {
-                val refreshed = mediaStoreSaver.loadRecentStudioPhotos()
-                _uiState.update { it.copy(recentPhotos = refreshed) }
+    /**
+     * Opens the edge-to-edge Full-Screen Media Viewer directly on the most recent photo/video (index 0).
+     * If no photos are loaded yet, refreshes MediaStore first and opens Full-Screen (or Grid if empty).
+     */
+    fun openRecentMediaFullscreen() {
+        deviceTelemetry.performTickHaptic()
+        val hasItems = _uiState.value.recentPhotos.isNotEmpty()
+        _uiState.update {
+            it.copy(
+                galleryViewMode = if (hasItems) GalleryViewMode.FULLSCREEN else GalleryViewMode.GRID,
+                galleryInitialIndex = 0,
+                isLutDrawerOpen = false,
+                isMenuOpen = false
+            )
+        }
+        viewModelScope.launch {
+            val refreshed = mediaStoreSaver.loadRecentStudioPhotos()
+            _uiState.update { state ->
+                val merged = GalleryMediaListUtils.mergeNewestFirst(
+                    inMemory = state.recentPhotos,
+                    fromMediaStore = refreshed,
+                    deletedUris = recentlyDeletedUris.toSet()
+                )
+                val nextMode = when {
+                    state.galleryViewMode == GalleryViewMode.CLOSED -> GalleryViewMode.CLOSED
+                    !hasItems && merged.isNotEmpty() && state.galleryViewMode == GalleryViewMode.GRID ->
+                        GalleryViewMode.FULLSCREEN
+                    else -> state.galleryViewMode
+                }
+                state.copy(
+                    recentPhotos = merged,
+                    galleryViewMode = nextMode,
+                    galleryInitialIndex = if (!hasItems && nextMode == GalleryViewMode.FULLSCREEN) 0 else state.galleryInitialIndex
+                )
             }
         }
+    }
+
+    fun openGalleryGrid() {
+        deviceTelemetry.performTickHaptic()
+        _uiState.update { it.copy(galleryViewMode = GalleryViewMode.GRID) }
+        viewModelScope.launch {
+            val refreshed = mediaStoreSaver.loadRecentStudioPhotos()
+            _uiState.update { state ->
+                state.copy(
+                    recentPhotos = GalleryMediaListUtils.mergeNewestFirst(
+                        inMemory = state.recentPhotos,
+                        fromMediaStore = refreshed,
+                        deletedUris = recentlyDeletedUris.toSet()
+                    )
+                )
+            }
+        }
+    }
+
+    fun openFullscreenAtIndex(index: Int) {
+        deviceTelemetry.performTickHaptic()
+        _uiState.update { state ->
+            val safeIdx = index.coerceIn(0, (state.recentPhotos.size - 1).coerceAtLeast(0))
+            state.copy(
+                galleryViewMode = if (state.recentPhotos.isNotEmpty()) GalleryViewMode.FULLSCREEN else GalleryViewMode.GRID,
+                galleryInitialIndex = safeIdx
+            )
+        }
+    }
+
+    fun closeGallery() {
+        _uiState.update {
+            it.copy(
+                galleryViewMode = GalleryViewMode.CLOSED,
+                pendingDeleteConsent = null
+            )
+        }
+    }
+
+    fun setGallerySheetVisible(visible: Boolean) {
+        if (visible) openRecentMediaFullscreen() else closeGallery()
+    }
+
+    fun requestDeleteMedia(photo: CapturedPhoto, currentIndex: Int) {
+        deviceTelemetry.performTickHaptic(heavy = true)
+        val strings = LocalizationManager.getStrings(_uiState.value.settings.languageCode)
+        viewModelScope.launch {
+            when (val res = mediaStoreSaver.deleteMediaItem(photo.uriString)) {
+                is MediaDeleteResult.Deleted -> {
+                    finalizeMediaDeleted(photo, currentIndex)
+                }
+                is MediaDeleteResult.RequiresUserConsent -> {
+                    _uiState.update {
+                        it.copy(
+                            pendingDeleteConsent = PendingDeleteConsent(
+                                photo = photo,
+                                pageIndex = currentIndex,
+                                intentSender = res.intentSender
+                            )
+                        )
+                    }
+                }
+                is MediaDeleteResult.Failed -> {
+                    showBanner(strings.mediaDeleteFailedNotice)
+                }
+            }
+        }
+    }
+
+    fun onSystemDeleteApproved() {
+        val pending = _uiState.value.pendingDeleteConsent ?: return
+        _uiState.update { it.copy(pendingDeleteConsent = null) }
+        viewModelScope.launch {
+            finalizeMediaDeleted(pending.photo, pending.pageIndex)
+        }
+    }
+
+    fun onSystemDeleteCancelled() {
+        _uiState.update { it.copy(pendingDeleteConsent = null) }
+    }
+
+    private suspend fun finalizeMediaDeleted(photo: CapturedPhoto, currentIndex: Int) {
+        recentlyDeletedUris.add(photo.uriString)
+        val strings = LocalizationManager.getStrings(_uiState.value.settings.languageCode)
+
+        var newLatest: CapturedPhoto? = null
+        _uiState.update { state ->
+            val (remaining, nextIdx) = GalleryMediaListUtils.removeAndComputeNextIndex(
+                current = state.recentPhotos,
+                deletedUri = photo.uriString,
+                currentIndex = currentIndex
+            )
+            newLatest = remaining.firstOrNull()
+            state.copy(
+                recentPhotos = remaining,
+                galleryInitialIndex = nextIdx ?: 0,
+                galleryViewMode = if (nextIdx == null) GalleryViewMode.CLOSED else state.galleryViewMode,
+                pendingDeleteConsent = null
+            )
+        }
+
+        // Sync camera thumbnail / widget data immediately so deleted media is never left behind
+        val latest = newLatest
+        preferences.setLastCapturedWidgetData(
+            uri = latest?.uriString.orEmpty(),
+            filmName = latest?.filmName.orEmpty(),
+            exifSummary = if (latest != null) _uiState.value.settings.lastCapturedExif else ""
+        )
+        WidgetUpdater.refreshAllWidgets(appContext)
+        showBanner(strings.mediaDeletedNotice)
     }
 
     fun setSettingsDialogVisible(visible: Boolean) {
@@ -1431,7 +1594,13 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
                 )
                 saved.onSuccess { videoEntry ->
                     _uiState.update { s ->
-                        s.copy(recentPhotos = listOf(videoEntry) + s.recentPhotos)
+                        s.copy(
+                            recentPhotos = GalleryMediaListUtils.mergeNewestFirst(
+                                inMemory = listOf(videoEntry) + s.recentPhotos,
+                                fromMediaStore = emptyList(),
+                                deletedUris = recentlyDeletedUris.toSet()
+                            )
+                        )
                     }
                     showBanner(strings.videoSaved)
                 }.onFailure {
@@ -1629,7 +1798,13 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             )
             WidgetUpdater.refreshAllWidgets(appContext)
             _uiState.update { state ->
-                state.copy(recentPhotos = listOf(photo) + state.recentPhotos)
+                state.copy(
+                    recentPhotos = GalleryMediaListUtils.mergeNewestFirst(
+                        inMemory = listOf(photo) + state.recentPhotos,
+                        fromMediaStore = emptyList(),
+                        deletedUris = recentlyDeletedUris.toSet()
+                    )
+                )
             }
             showBanner(savedMsg)
         }.onFailure { err ->
@@ -1649,7 +1824,15 @@ class FilmSimViewModel(application: Application) : AndroidViewModel(application)
             )
             res.onSuccess { stitched ->
                 deviceTelemetry.performTickHaptic(heavy = true)
-                _uiState.update { it.copy(recentPhotos = listOf(stitched) + it.recentPhotos) }
+                _uiState.update { state ->
+                    state.copy(
+                        recentPhotos = GalleryMediaListUtils.mergeNewestFirst(
+                            inMemory = listOf(stitched) + state.recentPhotos,
+                            fromMediaStore = emptyList(),
+                            deletedUris = recentlyDeletedUris.toSet()
+                        )
+                    )
+                }
                 showBanner(strings.diptychSaved)
             }.onFailure { err ->
                 showBanner(err.message ?: "Diptych failed")

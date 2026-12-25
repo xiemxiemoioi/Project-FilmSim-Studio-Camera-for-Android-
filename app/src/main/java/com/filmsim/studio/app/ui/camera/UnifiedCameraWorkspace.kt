@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
@@ -976,7 +977,7 @@ private fun RightStudioControlBay(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val latestThumb = state.recentPhotos.firstOrNull()?.uriString
+                    val latestPhoto = state.recentPhotos.firstOrNull()
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -988,13 +989,36 @@ private fun RightStudioControlBay(
                             .clickable(onClick = onOpenGallery),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!latestThumb.isNullOrBlank()) {
-                            AsyncImage(
-                                model = Uri.parse(latestThumb),
-                                contentDescription = strings.galleryTitle,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        if (latestPhoto != null) {
+                            if (latestPhoto.isVideo) {
+                                VideoFrameThumbnail(
+                                    uriString = latestPhoto.uriString,
+                                    contentDescription = strings.galleryTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = strings.modeVideo,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            } else {
+                                AsyncImage(
+                                    model = Uri.parse(latestPhoto.uriString),
+                                    contentDescription = strings.galleryTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.PhotoLibrary,

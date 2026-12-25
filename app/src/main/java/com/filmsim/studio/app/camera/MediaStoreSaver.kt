@@ -1,8 +1,10 @@
 package com.filmsim.studio.app.camera
 
+import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -22,6 +24,70 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+sealed class MediaDeleteResult {
+    data object Deleted : MediaDeleteResult()
+    data class RequiresUserConsent(val intentSender: IntentSender) : MediaDeleteResult()
+    data class Failed(val reason: String) : MediaDeleteResult()
+}
+
+/**
+ * Pure-Kotlin deterministic gallery list operations (newest-first merge, safe post-delete index).
+ */
+object GalleryMediaListUtils {
+    /**
+     * Merges a freshly-loaded MediaStore list with in-memory recently captured items so an item
+     * saved moments ago is NEVER lost during MediaStore indexing latency, deduplicating by URI
+     * and sorting strictly newest-first.
+     */
+    fun mergeNewestFirst(
+        inMemory: List<CapturedPhoto>,
+        fromMediaStore: List<CapturedPhoto>,
+        deletedUris: Set<String> = emptySet(),
+        maxItems: Int = 80
+    ): List<CapturedPhoto> {
+        val byUri = LinkedHashMap<String, CapturedPhoto>()
+        // Prefer MediaStore entries first (canonical duration/metadata), then keep brand-new in-memory captures
+        // whose dateTakenMs is newer or not yet returned by MediaStore.
+        for (item in fromMediaStore) {
+            if (item.uriString !in deletedUris) {
+                byUri[item.uriString] = item
+            }
+        }
+        for (item in inMemory) {
+            if (item.uriString !in deletedUris) {
+                val existing = byUri[item.uriString]
+                if (existing == null) {
+                    byUri[item.uriString] = item
+                } else if (item.dateTakenMs > existing.dateTakenMs) {
+                    // Preserve exact millisecond timestamp for just-captured burst shots
+                    byUri[item.uriString] = existing.copy(
+                        dateTakenMs = item.dateTakenMs,
+                        filmName = item.filmName.ifBlank { existing.filmName }
+                    )
+                }
+            }
+        }
+        return byUri.values
+            .sortedByDescending { it.dateTakenMs }
+            .take(maxItems)
+    }
+
+    /**
+     * Removes [deletedUri] from [current] and returns `(remainingList, nextIndexOrNull)`.
+     * Returns `null` for nextIndex when the last item was removed so the viewer auto-closes cleanly.
+     */
+    fun removeAndComputeNextIndex(
+        current: List<CapturedPhoto>,
+        deletedUri: String,
+        currentIndex: Int
+    ): Pair<List<CapturedPhoto>, Int?> {
+        val remaining = current.filterNot { it.uriString == deletedUri }
+        if (remaining.isEmpty()) return remaining to null
+        val safeNext = currentIndex.coerceIn(0, remaining.lastIndex)
+        return remaining to safeNext
+    }
+}
 
 class MediaStoreSaver(private val context: Context) {
 
@@ -169,11 +235,12 @@ class MediaStoreSaver(private val context: Context) {
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.DATE_TAKEN,
                 MediaStore.Images.Media.RELATIVE_PATH
             )
             val selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
             val selectionArgs = arrayOf("%FilmSimStudio%")
-            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
 
             runCatching {
                 context.contentResolver.query(
@@ -186,11 +253,14 @@ class MediaStoreSaver(private val context: Context) {
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
                     val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                    val takenCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
                     var count = 0
                     while (cursor.moveToNext() && count < 60) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: "FILMSIM.jpg"
                         val dateSec = cursor.getLong(dateCol)
+                        val dateTaken = if (takenCol >= 0) cursor.getLong(takenCol) else 0L
+                        val effectiveMs = if (dateTaken > 0L) dateTaken else dateSec * 1000L + (id % 1000L)
                         val contentUri = ContentUris.withAppendedId(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                             id
@@ -200,7 +270,7 @@ class MediaStoreSaver(private val context: Context) {
                             CapturedPhoto(
                                 uriString = contentUri.toString(),
                                 displayName = name,
-                                dateTakenMs = dateSec * 1000L,
+                                dateTakenMs = effectiveMs,
                                 filmName = filmTag,
                                 isHalfFrame = name.contains("_HALF_", ignoreCase = true)
                             )
@@ -214,12 +284,13 @@ class MediaStoreSaver(private val context: Context) {
                     MediaStore.Video.Media._ID,
                     MediaStore.Video.Media.DISPLAY_NAME,
                     MediaStore.Video.Media.DATE_ADDED,
+                    MediaStore.Video.Media.DATE_TAKEN,
                     MediaStore.Video.Media.DURATION,
                     MediaStore.Video.Media.RELATIVE_PATH
                 )
                 val videoSel = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
                 val videoArgs = arrayOf("%FilmSimStudio%")
-                val videoSort = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                val videoSort = "${MediaStore.Video.Media.DATE_ADDED} DESC, ${MediaStore.Video.Media._ID} DESC"
                 context.contentResolver.query(
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     videoProj,
@@ -230,12 +301,15 @@ class MediaStoreSaver(private val context: Context) {
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
                     val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+                    val takenCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_TAKEN)
                     val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
                     var count = 0
                     while (cursor.moveToNext() && count < 40) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: "FILMSIM_VID.mp4"
                         val dateSec = cursor.getLong(dateCol)
+                        val dateTaken = if (takenCol >= 0) cursor.getLong(takenCol) else 0L
+                        val effectiveMs = if (dateTaken > 0L) dateTaken else dateSec * 1000L + (id % 1000L)
                         val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
                         val contentUri = ContentUris.withAppendedId(
                             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -245,7 +319,7 @@ class MediaStoreSaver(private val context: Context) {
                             CapturedPhoto(
                                 uriString = contentUri.toString(),
                                 displayName = name,
-                                dateTakenMs = dateSec * 1000L,
+                                dateTakenMs = effectiveMs,
                                 filmName = extractPresetFromVideoName(name),
                                 isHalfFrame = false,
                                 isVideo = true,
@@ -307,6 +381,69 @@ class MediaStoreSaver(private val context: Context) {
             }
         }
         return "FILM VIDEO"
+    }
+
+    /**
+     * Permanently deletes a photo or video from Android MediaStore (Scoped Storage Android 10–15+)
+     * or app-private legacy storage (API 26–28):
+     * - First tries direct `contentResolver.delete(uri, null, null)` (succeeds silently for items
+     *   captured by the current app install).
+     * - On `SecurityException` / `RecoverableSecurityException` (or silent `rows == 0` when the row
+     *   still exists from a prior install), falls back to `MediaStore.createDeleteRequest` (API 30+)
+     *   or `RecoverableSecurityException.userAction` (API 29) so Android prompts and deletes cleanly.
+     */
+    suspend fun deleteMediaItem(uriString: String): MediaDeleteResult = withContext(Dispatchers.IO) {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+            ?: return@withContext MediaDeleteResult.Failed("Invalid URI")
+
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return@withContext MediaDeleteResult.Failed("Missing file path")
+            val file = File(path)
+            return@withContext if (!file.exists() || file.delete()) {
+                MediaDeleteResult.Deleted
+            } else {
+                MediaDeleteResult.Failed("Unable to delete local file")
+            }
+        }
+
+        val resolver = context.contentResolver
+        try {
+            val rows = resolver.delete(uri, null, null)
+            if (rows > 0) {
+                return@withContext MediaDeleteResult.Deleted
+            }
+            // Some Android 11+ OEMs return 0 instead of throwing SecurityException for non-owned rows
+            val stillExists = runCatching {
+                resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { c ->
+                    c.moveToFirst()
+                } ?: false
+            }.getOrDefault(false)
+            if (!stillExists) {
+                return@withContext MediaDeleteResult.Deleted
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pending = MediaStore.createDeleteRequest(resolver, listOf(uri))
+                return@withContext MediaDeleteResult.RequiresUserConsent(pending.intentSender)
+            }
+            MediaDeleteResult.Failed("Unable to delete media item")
+        } catch (sec: SecurityException) {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                    runCatching {
+                        val pending = MediaStore.createDeleteRequest(resolver, listOf(uri))
+                        MediaDeleteResult.RequiresUserConsent(pending.intentSender)
+                    }.getOrElse { err ->
+                        MediaDeleteResult.Failed(err.message ?: "Delete request failed")
+                    }
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException -> {
+                    MediaDeleteResult.RequiresUserConsent(sec.userAction.actionIntent.intentSender)
+                }
+                else -> MediaDeleteResult.Failed(sec.message ?: "Permission denied")
+            }
+        } catch (t: Throwable) {
+            MediaDeleteResult.Failed(t.message ?: "Delete failed")
+        }
     }
 
     suspend fun createAndSaveDiptych(

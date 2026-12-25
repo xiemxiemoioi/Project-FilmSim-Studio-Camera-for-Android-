@@ -1,6 +1,5 @@
 package com.filmsim.studio.app.ui.camera
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -26,7 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,23 +72,20 @@ import java.util.Locale
 @Composable
 fun GalleryAndDiptychSheet(
     photos: List<CapturedPhoto>,
+    onOpenPhotoFullscreen: (Int) -> Unit,
     onStitchDiptych: (CapturedPhoto, CapturedPhoto) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     val strings = LocalAppStrings.current
     var diptychActive by remember { mutableStateOf(false) }
     val selectedForDiptych = remember { mutableStateListOf<CapturedPhoto>() }
-    var inspectedPhoto by remember { mutableStateOf<CapturedPhoto?>(null) }
 
     BackHandler {
-        when {
-            inspectedPhoto != null -> inspectedPhoto = null
-            diptychActive -> {
-                diptychActive = false
-                selectedForDiptych.clear()
-            }
-            else -> onDismiss()
+        if (diptychActive) {
+            diptychActive = false
+            selectedForDiptych.clear()
+        } else {
+            onDismiss()
         }
     }
 
@@ -187,7 +183,7 @@ fun GalleryAndDiptychSheet(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Photo grid
+                    // Photo & video grid (100% width normally; shares with Diptych composer when active)
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 104.dp),
                         modifier = Modifier
@@ -197,7 +193,7 @@ fun GalleryAndDiptychSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 12.dp)
                     ) {
-                        items(photos, key = { it.uriString }) { photo ->
+                        itemsIndexed(photos, key = { _, photo -> photo.uriString }) { index, photo ->
                             val selectionIdx = selectedForDiptych.indexOf(photo)
                             val isSelected = selectionIdx >= 0
                             Box(
@@ -219,7 +215,7 @@ fun GalleryAndDiptychSheet(
                                                 }
                                             }
                                         } else {
-                                            inspectedPhoto = photo
+                                            onOpenPhotoFullscreen(index)
                                         }
                                     }
                             ) {
@@ -279,7 +275,7 @@ fun GalleryAndDiptychSheet(
                                     )
                                 }
                                 Text(
-                                    text = photo.filmName,
+                                    text = formatViewerMediaLabel(photo.filmName, photo.isVideo),
                                     style = OledMonoStyle.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
                                     color = Color.White,
                                     maxLines = 1,
@@ -388,97 +384,6 @@ fun GalleryAndDiptychSheet(
                                 )
                             }
                         }
-                    } else if (inspectedPhoto != null) {
-                        val photo = inspectedPhoto!!
-                        Column(
-                            modifier = Modifier
-                                .weight(0.95f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(FilmColors.GlassSurface)
-                                .border(1.dp, FilmColors.GlassBorder, RoundedCornerShape(14.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            if (photo.isVideo) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF0E0D12)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    VideoFrameThumbnail(
-                                        uriString = photo.uriString,
-                                        contentDescription = photo.filmName,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Button(
-                                        onClick = {
-                                            runCatching {
-                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(Uri.parse(photo.uriString), "video/mp4")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(intent)
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = FilmColors.Crimson,
-                                            contentColor = Color.White
-                                        ),
-                                        shape = RoundedCornerShape(24.dp),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("gallery_play_video_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PlayArrow,
-                                            contentDescription = strings.playVideo,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "${strings.playVideo} (${formatDurationMs(photo.durationMs)})",
-                                            fontFamily = SpaceGroteskFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-                            } else {
-                                AsyncImage(
-                                    model = photo.uriString,
-                                    contentDescription = photo.filmName,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (photo.isVideo) "${photo.filmName} · MP4" else photo.filmName,
-                                    style = OledMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                                    color = FilmColors.CrimsonGlow
-                                )
-                                Text(
-                                    text = photo.displayName,
-                                    style = OledMonoStyle.copy(fontSize = 9.sp),
-                                    color = FilmColors.TextMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -516,7 +421,7 @@ private fun DiptychSlot(
 }
 
 @Composable
-private fun VideoFrameThumbnail(
+internal fun VideoFrameThumbnail(
     uriString: String,
     contentDescription: String,
     contentScale: ContentScale,

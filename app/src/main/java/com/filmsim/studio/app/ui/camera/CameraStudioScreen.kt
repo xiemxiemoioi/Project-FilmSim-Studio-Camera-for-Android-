@@ -1,9 +1,11 @@
 package com.filmsim.studio.app.ui.camera
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -93,6 +95,28 @@ fun CameraStudioScreen(
         }
     }
 
+    // Android 10–15+ Scoped Storage MediaStore delete consent launcher
+    val mediaDeleteConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.onSystemDeleteApproved()
+        } else {
+            viewModel.onSystemDeleteCancelled()
+        }
+    }
+
+    LaunchedEffect(state.pendingDeleteConsent) {
+        val pending = state.pendingDeleteConsent ?: return@LaunchedEffect
+        runCatching {
+            mediaDeleteConsentLauncher.launch(
+                IntentSenderRequest.Builder(pending.intentSender).build()
+            )
+        }.onFailure {
+            viewModel.onSystemDeleteCancelled()
+        }
+    }
+
     val onSelectMediaType: (MediaCaptureType) -> Unit = { type ->
         if (type == MediaCaptureType.VIDEO) {
             val audioOk = ContextCompat.checkSelfPermission(
@@ -178,7 +202,7 @@ fun CameraStudioScreen(
             onClearFocusRing = viewModel::clearFocusRing,
             onOriginalHoldChange = viewModel::setOriginalCompare,
             onOpenReloadRoll = { viewModel.setReloadRollDialogVisible(true) },
-            onOpenGallery = { viewModel.setGallerySheetVisible(true) },
+            onOpenGallery = viewModel::openRecentMediaFullscreen,
             onSwitchCamera = viewModel::switchCameraLens,
             onShutter = viewModel::onPrimaryShutterAction
         )
@@ -341,13 +365,26 @@ fun CameraStudioScreen(
             )
         }
 
-        // Gallery & Diptych Overlay
-        if (state.showGallerySheet) {
-            GalleryAndDiptychSheet(
-                photos = state.recentPhotos,
-                onStitchDiptych = viewModel::stitchAndSaveDiptych,
-                onDismiss = { viewModel.setGallerySheetVisible(false) }
-            )
+        // Full-Screen Media Viewer (default on thumbnail tap) OR Grid & Diptych Overlay
+        when (state.galleryViewMode) {
+            GalleryViewMode.FULLSCREEN -> {
+                FullScreenMediaViewer(
+                    photos = state.recentPhotos,
+                    initialIndex = state.galleryInitialIndex,
+                    onClose = viewModel::closeGallery,
+                    onOpenGrid = viewModel::openGalleryGrid,
+                    onRequestDelete = viewModel::requestDeleteMedia
+                )
+            }
+            GalleryViewMode.GRID -> {
+                GalleryAndDiptychSheet(
+                    photos = state.recentPhotos,
+                    onOpenPhotoFullscreen = viewModel::openFullscreenAtIndex,
+                    onStitchDiptych = viewModel::stitchAndSaveDiptych,
+                    onDismiss = viewModel::closeGallery
+                )
+            }
+            GalleryViewMode.CLOSED -> Unit
         }
 
         // Studio Settings Modal (Language, Changelog, Watermark, Quality, Manage Colors)
